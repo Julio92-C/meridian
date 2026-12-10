@@ -38,7 +38,6 @@ rcfg <- modifyList(
     top_n_taxa              = 25,
     rank_taxa_by            = "prevalence_x_abundance",
     network_top_nodes       = 50,
-    network_edge_min_weight = 0.3,
     show_per_group_chord    = TRUE,
     show_per_group_sankey   = TRUE
   ),
@@ -954,10 +953,9 @@ htmltools::tagList(
 ```{r}
 edges_csv <- file.path(ds_root, "network", "gephi_edges.csv")
 if (!is.null(dat$network$edges)) {
+  # Edge weights are read counts (sample-taxon) and 1 (taxon-gene), not
+  # correlations, so no weight cut-off is applied here.
   e <- dat$network$edges
-  if ("Weight" %in% colnames(e)) {
-    e <- dplyr::filter(e, Weight >= rcfg$network_edge_min_weight)
-  }
   htmltools::tagList(
     csv_download_link(edges_csv, "Download gephi_edges.csv"),
     rt(e)
