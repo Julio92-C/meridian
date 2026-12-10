@@ -23,12 +23,18 @@ suppressPackageStartupMessages({
   library(reactable); library(htmltools)
 })
 
-repo_root <- rprojroot::find_root(rprojroot::has_file("run_pipeline.R"))
+# run_pipeline.R renders a temp copy of templates/ (read-only image), so the repo
+# is not an ancestor of the working dir there; it passes the root explicitly.
+repo_root <- Sys.getenv("MERIDIAN_REPO_ROOT", unset = "")
+if (!nzchar(repo_root))
+  repo_root <- rprojroot::find_root(rprojroot::has_file("run_pipeline.R"))
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
 invisible(lapply(sort(list.files(file.path(repo_root, "R"),
                                  pattern = "^\\d+_.*\\.R$",
                                  full.names = TRUE)), source))
+# stage_ran() / enabled_stages(): which stages' outputs belong to this run.
+source(file.path(repo_root, "R", "utils_stage_outputs.R"))
 cfg_path <- params$config
 if (!file.exists(cfg_path)) cfg_path <- file.path(repo_root, cfg_path)
 cfg <- load_config(cfg_path)
@@ -47,6 +53,23 @@ rcfg <- modifyList(
 
 ds_root  <- file.path(cfg$project_root, cfg$outputs$datasets_dir)
 fig_root <- file.path(cfg$project_root, cfg$outputs$figures_dir)
+
+# Only read output folders of stages that ran in THIS run (and did not fail):
+# a disabled stage's folder may hold files from an earlier run. Enabled stages
+# were emptied at stage start (R/utils_stage_outputs.R), so what they left is
+# current. A folder of a stage that did not run resolves to a path that does
+# not exist, so every existing "Missing"/NULL fallback below applies.
+stage_dir_of <- c(aldex2 = "differential_abundance")
+dir_stage <- function(sub) if (sub %in% names(stage_dir_of)) stage_dir_of[[sub]] else sub
+out_of <- function(root, sub, ...) {
+  if (!stage_ran(cfg, dir_stage(sub))) sub <- file.path(".stage_not_run", sub)
+  file.path(root, sub, ...)
+}
+fig_of <- function(sub, ...) out_of(fig_root, sub, ...)
+ds_of  <- function(sub, ...) out_of(ds_root,  sub, ...)
+# Single files that sit directly under Datasets/ (not in a stage folder).
+ds_root_file <- function(stage, f)
+  if (stage_ran(cfg, stage)) file.path(ds_root, f) else file.path(ds_root, ".stage_not_run", f)
 group    <- cfg$metadata$group_cols[[1]]
 sid      <- cfg$metadata$sample_id_col
 
@@ -223,8 +246,8 @@ top_features <- function(long, n, by = rcfg$rank_taxa_by,
 # Pipeline-saved static figures the report embeds 1:1.
 fig <- list(
   taxonomy = list(
-    venn    = file.path(fig_root, "taxonomy", "taxa_venn.png"),
-    heatmap = file.path(fig_root, "taxonomy", "taxa_heatmap.png")
+    venn    = fig_of("taxonomy", "taxa_venn.png"),
+    heatmap = fig_of("taxonomy", "taxa_heatmap.png")
   ),
   composition = {
     # R/05 was renamed to write relative_abundance.png; older runs produced
@@ -237,29 +260,29 @@ fig <- list(
     list(
       # Per-group mean composition (main figure). Older runs lack it; img_card
       # then shows an empty "Missing" card rather than breaking the render.
-      relabu_group_png   = file.path(fig_root, "relative_abundance", "relative_abundance_group.png"),
+      relabu_group_png   = fig_of("relative_abundance", "relative_abundance_group.png"),
       relabu_png         = pick_first(
-        file.path(fig_root, "relative_abundance", "relative_abundance.png"),
-        file.path(fig_root, "relative_abundance", "stacked_bar.png"),
-        file.path(fig_root, "relative_abundance", "relative_abundance_stream.png")
+        fig_of("relative_abundance", "relative_abundance.png"),
+        fig_of("relative_abundance", "stacked_bar.png"),
+        fig_of("relative_abundance", "relative_abundance_stream.png")
       ),
-      species_prevalence = file.path(fig_root, "relative_abundance", "species_count_prevalence.png")
+      species_prevalence = fig_of("relative_abundance", "species_count_prevalence.png")
     )
   },
   beta = list(
-    pcoa_png = file.path(fig_root, "beta_diversity", "pcoa.png")
+    pcoa_png = fig_of("beta_diversity", "pcoa.png")
   ),
   network = list(
-    topology       = file.path(fig_root, "network", "network.png"),
-    chord_overall  = file.path(fig_root, "network", "chord_overall.png"),
-    sankey_overall = file.path(fig_root, "network", "sankey_overall.html"),
+    topology       = fig_of("network", "network.png"),
+    chord_overall  = fig_of("network", "chord_overall.png"),
+    sankey_overall = fig_of("network", "sankey_overall.html"),
     chord_groups = {
-      f <- list.files(file.path(fig_root, "network"),
+      f <- list.files(fig_of("network"),
                       pattern = "^chord_.+\\.png$", full.names = TRUE)
       f[basename(f) != "chord_overall.png"]
     },
     sankey_groups = {
-      f <- list.files(file.path(fig_root, "network"),
+      f <- list.files(fig_of("network"),
                       pattern = "^sankey_.+\\.html$", full.names = TRUE)
       f[basename(f) != "sankey_overall.html"]
     }
@@ -267,7 +290,7 @@ fig <- list(
 )
 
 # Locate the per-metric alpha PNG suites by listing the figures dir.
-alpha_fig_dir <- file.path(fig_root, "alpha_diversity")
+alpha_fig_dir <- fig_of("alpha_diversity")
 alpha_violin_files <- list.files(alpha_fig_dir, pattern = "_violin\\.png$",
                                   full.names = TRUE)
 alpha_bar_files    <- list.files(alpha_fig_dir, pattern = "_bar\\.png$",
@@ -276,7 +299,7 @@ alpha_bar_files    <- list.files(alpha_fig_dir, pattern = "_bar\\.png$",
 # Resistome / Virulome / Mobilome PNG suites — each domain has the same
 # structural layout (alpha, venn, heatmaps, composition, beta) so we can drive
 # them from a single per-domain list and a single render helper.
-ge_dir <- function(name) file.path(fig_root, name)
+ge_dir <- function(name) fig_of(name)
 ge <- list(
   resistome = list(
     title       = "Resistome (AMR)",
@@ -294,11 +317,11 @@ ge <- list(
     cat_prevalence    = file.path(ge_dir("resistome"), "drug_count_prevalence.png"),
     gene_prevalence   = file.path(ge_dir("resistome"), "gene_count_prevalence.png"),
     pcoa              = file.path(ge_dir("resistome"), "pcoa.png"),
-    alpha_csv         = file.path(ds_root, "resistome", "alpha_diversity.csv"),
-    totals_csv        = file.path(ds_root, "resistome", "drug_total_TPM.csv"),
-    pcoa_csv          = file.path(ds_root, "resistome", "beta_pcoa_scores.csv"),
-    permanova         = file.path(ds_root, "resistome", "beta_permanova.txt"),
-    permdisp          = file.path(ds_root, "resistome", "beta_permdisp.txt"),
+    alpha_csv         = ds_of("resistome", "alpha_diversity.csv"),
+    totals_csv        = ds_of("resistome", "drug_total_TPM.csv"),
+    pcoa_csv          = ds_of("resistome", "beta_pcoa_scores.csv"),
+    permanova         = ds_of("resistome", "beta_permanova.txt"),
+    permdisp          = ds_of("resistome", "beta_permdisp.txt"),
     category_label    = "Drug class"
   ),
   virulome = list(
@@ -317,11 +340,11 @@ ge <- list(
     cat_prevalence    = file.path(ge_dir("virulome"), "vf_count_prevalence.png"),
     gene_prevalence   = file.path(ge_dir("virulome"), "gene_count_prevalence.png"),
     pcoa              = file.path(ge_dir("virulome"), "pcoa.png"),
-    alpha_csv         = file.path(ds_root, "virulome", "alpha_diversity.csv"),
-    totals_csv        = file.path(ds_root, "virulome", "vf_total_TPM.csv"),
-    pcoa_csv          = file.path(ds_root, "virulome", "beta_pcoa_scores.csv"),
-    permanova         = file.path(ds_root, "virulome", "beta_permanova.txt"),
-    permdisp          = file.path(ds_root, "virulome", "beta_permdisp.txt"),
+    alpha_csv         = ds_of("virulome", "alpha_diversity.csv"),
+    totals_csv        = ds_of("virulome", "vf_total_TPM.csv"),
+    pcoa_csv          = ds_of("virulome", "beta_pcoa_scores.csv"),
+    permanova         = ds_of("virulome", "beta_permanova.txt"),
+    permdisp          = ds_of("virulome", "beta_permdisp.txt"),
     category_label    = "VF function"
   ),
   mobilome = list(
@@ -347,12 +370,12 @@ ge <- list(
     family_total      = file.path(ge_dir("mobilome"), "mge_family_total_count.png"),
     family_prevalence = file.path(ge_dir("mobilome"), "mge_family_count_prevalence.png"),
     pcoa              = file.path(ge_dir("mobilome"), "pcoa.png"),
-    alpha_csv         = file.path(ds_root, "mobilome", "alpha_diversity.csv"),
-    totals_csv        = file.path(ds_root, "mobilome", "mge_total_TPM.csv"),
-    family_totals_csv = file.path(ds_root, "mobilome", "replicon_family_total_TPM.csv"),
-    pcoa_csv          = file.path(ds_root, "mobilome", "beta_pcoa_scores.csv"),
-    permanova         = file.path(ds_root, "mobilome", "beta_permanova.txt"),
-    permdisp          = file.path(ds_root, "mobilome", "beta_permdisp.txt"),
+    alpha_csv         = ds_of("mobilome", "alpha_diversity.csv"),
+    totals_csv        = ds_of("mobilome", "mge_total_TPM.csv"),
+    family_totals_csv = ds_of("mobilome", "replicon_family_total_TPM.csv"),
+    pcoa_csv          = ds_of("mobilome", "beta_pcoa_scores.csv"),
+    permanova         = ds_of("mobilome", "beta_permanova.txt"),
+    permdisp          = ds_of("mobilome", "beta_permdisp.txt"),
     category_label    = "Plasmid replicon"
   )
 )
@@ -360,30 +383,30 @@ ge <- list(
 # Tabular artifacts the report still reads as data (composition long-form
 # table, alpha CSV for the prettified table, DAA tsvs, network gephi files).
 dat <- list(
-  composition = read_csv_safe(file.path(ds_root, "relative_abundance",
+  composition = read_csv_safe(ds_of("relative_abundance",
                                         "composition_long.csv")),
-  alpha       = read_csv_safe(file.path(ds_root, "alpha_diversity.csv")),
-  beta        = read_csv_safe(file.path(ds_root, "beta_diversity_pcoa.csv")),
-  permanova   = read_text_safe(file.path(fig_root, "beta_diversity", "permanova.txt")),
-  permdisp    = read_text_safe(file.path(fig_root, "beta_diversity", "permdisp.txt")),
+  alpha       = read_csv_safe(ds_root_file("alpha_diversity", "alpha_diversity.csv")),
+  beta        = read_csv_safe(ds_root_file("beta_diversity", "beta_diversity_pcoa.csv")),
+  permanova   = read_text_safe(fig_of("beta_diversity", "permanova.txt")),
+  permdisp    = read_text_safe(fig_of("beta_diversity", "permdisp.txt")),
 
   daa_taxa = list(
-    merged     = read_tsv_safe(file.path(ds_root, "aldex2", "taxa",
+    merged     = read_tsv_safe(ds_of("aldex2", "taxa",
                                           "merged_pairwise_with_overall.tsv")),
-    pair_files = list.files(file.path(ds_root, "aldex2", "taxa"),
+    pair_files = list.files(ds_of("aldex2", "taxa"),
                             pattern = "^[^.]+_vs_[^.]+\\.tsv$", full.names = TRUE)
   ),
   daa_gene = list(
-    merged     = read_tsv_safe(file.path(ds_root, "aldex2", "gene",
+    merged     = read_tsv_safe(ds_of("aldex2", "gene",
                                           "merged_pairwise_with_overall.tsv")),
-    pair_files = list.files(file.path(ds_root, "aldex2", "gene"),
+    pair_files = list.files(ds_of("aldex2", "gene"),
                             pattern = "^[^.]+_vs_[^.]+\\.tsv$", full.names = TRUE)
   ),
 
   network = list(
-    nodes    = read_csv_safe(file.path(ds_root, "network", "gephi_nodes.csv")),
-    edges    = read_csv_safe(file.path(ds_root, "network", "gephi_edges.csv")),
-    topology = read_csv_safe(file.path(ds_root, "network", "topology.csv"))
+    nodes    = read_csv_safe(ds_of("network", "gephi_nodes.csv")),
+    edges    = read_csv_safe(ds_of("network", "gephi_edges.csv")),
+    topology = read_csv_safe(ds_of("network", "topology.csv"))
   ),
 
   log = read_text_safe(file.path(cfg$project_root, cfg$outputs$log_file))
@@ -687,11 +710,11 @@ htmltools::div(
     style = "color:#555;font-weight:500;margin-right:0.3rem;"
   ),
   csv_download_link(
-    file.path(fig_root, "differential_abundance", "taxa", "aldex_plots.pdf"),
+    fig_of("differential_abundance", "taxa", "aldex_plots.pdf"),
     "Taxa PDF"
   ),
   csv_download_link(
-    file.path(fig_root, "differential_abundance", "gene", "aldex_plots.pdf"),
+    fig_of("differential_abundance", "gene", "aldex_plots.pdf"),
     "Genes PDF"
   )
 )
@@ -712,7 +735,7 @@ render_daa_level <- function(level_label, bundle, level_short) {
                 level_label, level_label))
     return(invisible(NULL))
   }
-  fig_subdir <- file.path(fig_root, "differential_abundance", level_short)
+  fig_subdir <- fig_of("differential_abundance", level_short)
   cat(sprintf("\n### %s\n\n", level_label))
   cat("::: {.panel-tabset}\n\n")
   for (pf in bundle$pair_files) {
@@ -942,7 +965,7 @@ if (isTRUE(rcfg$show_per_group_sankey) && length(fig$network$sankey_groups)) {
 #### Nodes
 
 ```{r}
-nodes_csv <- file.path(ds_root, "network", "gephi_nodes.csv")
+nodes_csv <- ds_of("network", "gephi_nodes.csv")
 htmltools::tagList(
   csv_download_link(nodes_csv, "Download gephi_nodes.csv"),
   rt(dat$network$nodes)
@@ -952,7 +975,7 @@ htmltools::tagList(
 #### Edges
 
 ```{r}
-edges_csv <- file.path(ds_root, "network", "gephi_edges.csv")
+edges_csv <- ds_of("network", "gephi_edges.csv")
 if (!is.null(dat$network$edges)) {
   e <- dat$network$edges
   if ("Weight" %in% colnames(e)) {
@@ -968,7 +991,7 @@ if (!is.null(dat$network$edges)) {
 #### Top hubs
 
 ```{r}
-topo_csv <- file.path(ds_root, "network", "topology.csv")
+topo_csv <- ds_of("network", "topology.csv")
 if (!is.null(dat$network$topology)) {
   topo <- dat$network$topology |>
     dplyr::arrange(dplyr::desc(degree)) |>
@@ -983,7 +1006,7 @@ if (!is.null(dat$network$topology)) {
 #### Degree distribution
 
 ```{r}
-img_card(file.path(fig_root, "network", "degree_distribution.png"),
+img_card(fig_of("network", "degree_distribution.png"),
          alt = "Top nodes ranked by network degree")
 ```
 

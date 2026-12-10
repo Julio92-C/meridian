@@ -32,7 +32,8 @@ run_daa_tree <- function(cleaned, cfg) {
   # the DAA tree shows which differentially abundant taxa are also widespread
   # in every group.
   sf_csv <- file.path(cfg$project_root, cfg$outputs$datasets_dir, "shared_fraction", "shared_fraction_species.csv")
-  ws <- if (file.exists(sf_csv)) {
+  # Only when shared_fraction ran this run: otherwise the file is from an earlier one.
+  ws <- if (stage_ran(cfg, "shared_fraction") && file.exists(sf_csv)) {
     s <- readr::read_csv(sf_csv, show_col_types = FALSE); s$name[!is.na(s$tier) & s$tier == "widespread"]
   } else character(0)
   out <- list()
