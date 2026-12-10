@@ -3,7 +3,7 @@
 # metadata variables (ward, room, clinical status ...). Any number of groups.
 #
 # Uses the same species table as R/04_taxonomy.R (community_filter ->
-# clean_taxa_names -> taxonomy.min_count_per_sample), so the unique / shared
+# clean_taxa_names -> community_floor), so the unique / shared
 # counts agree with the taxonomy Venn of the same run. Names are kept
 # unabbreviated internally (the tree needs the genus) and shortened for display.
 #
@@ -18,7 +18,7 @@ sf_prepare_inputs <- function(cleaned, cfg, stage = "Shared fraction", key = "sh
   cfg_full$taxa_display$abbreviate_genus <- FALSE
   cfg_full$taxa_display$max_name_len <- 1000
   # Species rank only (as R/05), so strain / subspecies rows are not counted as
-  # extra species next to their own species when taxa_filter.rank is unset.
+  # extra species next to their own species (no-op with taxa_filter.rank: all).
   nc <- ra_filter_species_rank(cleaned$noncontaminants, cfg)
   df <- clean_taxa_names(community_filter(nc, cfg, stage), cfg_full)
   if (nrow(df) == 0) return(NULL)
@@ -32,8 +32,10 @@ sf_prepare_inputs <- function(cleaned, cfg, stage = "Shared fraction", key = "sh
   group_of <- stats::setNames(as.character(meta[[group]]), meta[[sid]])
   lv <- levels(factor(group_of))
   group_n <- vapply(lv, function(g) sum(group_of == g), integer(1))
-  min_count <- cfg$taxonomy$min_count_per_sample %||% 5
-  long <- df[df$count >= min_count, , drop = FALSE]
+  # Same floor rule as every community stage; the stage's own key first, then
+  # the older shared taxonomy key, then filters.min_count_per_sample, then 5.
+  long <- community_floor(df, cfg, c(key, "taxonomy"), stage)
+  min_count <- community_floor_n(cfg, c(key, "taxonomy"))$n
   # Genera to leave out (likely false-positive assignments). Applied after the
   # analysed samples are fixed, so sample counts per group are unchanged.
   ex <- sf_exclude_genera(cfg, key)

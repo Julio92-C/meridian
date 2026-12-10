@@ -89,9 +89,10 @@ run_beta_diversity <- function(cleaned, cfg) {
   }
 
   # ---- 2. Per-(taxon, sample) count floor --------------------------------
-  min_count <- bd_cfg$min_count_per_sample %||%
-               cfg$filters$min_count_per_sample %||% 5
-  df <- dplyr::filter(df, !is.na(name), count > min_count)
+  # Shared rule (community_floor): count >= N, N from beta_diversity.min_count_per_sample,
+  # else filters.min_count_per_sample, else 5.
+  df <- dplyr::filter(df, !is.na(name))
+  df <- community_floor(df, cfg, "beta_diversity", "Beta diversity")
   if (nrow(df) == 0) {
     pipeline_log(cfg, "Beta diversity: nothing left after count filter — skipping")
     return(invisible(NULL))
@@ -223,11 +224,13 @@ run_beta_diversity <- function(cleaned, cfg) {
     pipeline_log(cfg, sprintf("PERMDISP %s: p_raw = %.4g (%s)",
                               group, permdisp_p, cluster_tag(betadisp_test)))
   } else if (can_contrast) {
-    permanova <- vegan::adonis2(
+    # Seeded (cluster_seed) so re-running a config reproduces p / p_adj; the
+    # caller's RNG state is restored by .cp_with_seed.
+    permanova <- .cp_with_seed(cluster_seed(cfg), vegan::adonis2(
       stats::reformulate(group, "d"),
       data         = meta_aligned,
       permutations = cfg$stats$permanova_permutations %||% 9999
-    )
+    ))
     utils::capture.output(permanova,
                           file = file.path(fig_dir, "permanova.txt"))
     r2_val <- permanova$R2[1]
@@ -237,10 +240,10 @@ run_beta_diversity <- function(cleaned, cfg) {
 
     # ---- 8. PERMDISP (homogeneity of dispersion) ------------------------
     betadisp <- vegan::betadisper(d, factor(meta_aligned[[group]]))
-    betadisp_test <- vegan::permutest(
+    betadisp_test <- .cp_with_seed(cluster_seed(cfg), vegan::permutest(
       betadisp,
       permutations = cfg$stats$permanova_permutations %||% 9999
-    )
+    ))
     utils::capture.output(betadisp_test,
                           file = file.path(fig_dir, "permdisp.txt"))
     permdisp_p <- betadisp_test$tab$`Pr(>F)`[1]
@@ -311,11 +314,11 @@ run_beta_diversity <- function(cleaned, cfg) {
       pipeline_log(cfg, sprintf("PERMDISP Jaccard %s: p_raw = %.4g (%s)",
                                 group, permdisp_j_p, cluster_tag(bd_j_test)))
     } else if (can_contrast) {
-      perm_j <- vegan::adonis2(
+      perm_j <- .cp_with_seed(cluster_seed(cfg), vegan::adonis2(
         stats::reformulate(group, "d_jac"),
         data         = meta_aligned,
         permutations = cfg$stats$permanova_permutations %||% 9999
-      )
+      ))
       utils::capture.output(perm_j,
                             file = file.path(fig_dir, "jaccard_permanova.txt"))
       r2_j <- perm_j$R2[1]
@@ -324,9 +327,9 @@ run_beta_diversity <- function(cleaned, cfg) {
                                 group, r2_j, p_j))
 
       bd_j      <- vegan::betadisper(d_jac, factor(meta_aligned[[group]]))
-      bd_j_test <- vegan::permutest(
+      bd_j_test <- .cp_with_seed(cluster_seed(cfg), vegan::permutest(
         bd_j, permutations = cfg$stats$permanova_permutations %||% 9999
-      )
+      ))
       utils::capture.output(bd_j_test,
                             file = file.path(fig_dir, "jaccard_permdisp.txt"))
       permdisp_j_p <- bd_j_test$tab$`Pr(>F)`[1]

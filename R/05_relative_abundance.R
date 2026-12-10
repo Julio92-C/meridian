@@ -384,7 +384,9 @@ ra_render_stacked_bar <- function(df_in, facet_by, ra_cfg, cfg,
 # species. Rows with an unknown (NA/blank) rank are KEPT: a blank lvl_type
 # (e.g. a synthetic kraken2 lookup) or a taxid absent from kraken2 must not
 # make taxa vanish. If no row has a known rank, the filter is skipped entirely.
+# A no-op when `taxa_filter.rank: all` (community_filter() then keeps every rank).
 ra_filter_species_rank <- function(raw_nc, cfg) {
+  if (is.null(community_ranks(cfg))) return(raw_nc)
   if (!("tax_rank" %in% colnames(raw_nc))) {
     pipeline_log(cfg,
       "Relative abundance: no tax_rank column — strain rows not filtered")
@@ -425,19 +427,16 @@ run_relative_abundance <- function(cleaned, cfg) {
   }
 
   # ---- 2. Per-(taxon, sample) count floor ---------------------------------
-  ra_cfg    <- cfg$relative_abundance %||% list()
-  min_count <- ra_cfg$min_count_per_sample %||%
-               cfg$filters$min_count_per_sample %||% 5
-  n_before  <- nrow(df)
-  df <- dplyr::filter(df, !is.na(name), count > min_count)
-  pipeline_log(cfg, sprintf(
-    "Relative abundance: %d/%d (taxon, sample) rows kept with count > %d",
-    nrow(df), n_before, min_count
-  ))
+  # One rule for all community stages (community_floor): count >= N, N from
+  # relative_abundance.min_count_per_sample, else filters.min_count_per_sample, else 5.
+  ra_cfg <- cfg$relative_abundance %||% list()
+  df <- dplyr::filter(df, !is.na(name))
+  df <- community_floor(df, cfg, "relative_abundance", "Relative abundance")
   if (nrow(df) == 0) {
     pipeline_log(cfg, "Relative abundance: nothing left after count filter — skipping")
     return(invisible(NULL))
   }
+  df_species <- df   # species table after rank filter + floor (genus heatmap, section 8)
 
   # ---- 3. Optional metadata join for facetting ----------------------------
   facet_by <- ra_cfg$facet_by %||% cfg$metadata$group_cols[[1]]
@@ -873,11 +872,10 @@ run_relative_abundance <- function(cleaned, cfg) {
   # Bray-Curtis distance + complete linkage on both axes per the v1.2 spec.
   if (!isFALSE(ra_cfg$genus_heatmap %||% TRUE) &&
       requireNamespace("pheatmap", quietly = TRUE) &&
-      !is.null(cleaned$noncontaminants) &&
-      "genus" %in% colnames(cleaned$noncontaminants)) {
-    raw <- cleaned$noncontaminants
-    raw <- dplyr::filter(raw, !is.na(.data$name), .data$count > min_count)
-    raw <- dplyr::filter(raw, !is.na(.data$genus), nzchar(.data$genus))
+      "genus" %in% colnames(df_species)) {
+    # Built from the filtered species table (rank filter + count floor, same
+    # rows as the figures above), so a read is not counted at several ranks.
+    raw <- dplyr::filter(df_species, !is.na(.data$genus), nzchar(.data$genus))
 
     meta_g <- tryCatch(
       readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
@@ -911,7 +909,8 @@ run_relative_abundance <- function(cleaned, cfg) {
 
       top_g <- g_long |>
         dplyr::group_by(.data$genus) |>
-        dplyr::summarise(mean_pct = mean(.data$pct, na.rm = TRUE),
+        dplyr::summarise(mean_pct = sum(.data$pct, na.rm = TRUE) /
+                                    dplyr::n_distinct(raw$sample),
                          .groups = "drop") |>
         dplyr::arrange(dplyr::desc(.data$mean_pct)) |>
         dplyr::slice_head(n = 30L) |>

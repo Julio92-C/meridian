@@ -331,7 +331,7 @@ build_stage_relative_abundance <- function(cfg, stage_times) {
     tables     = Filter(Negate(is.null), list(
       table_entry(cfg, ds_path(cfg, "relative_abundance/composition_long.csv"),
                   kind = "composition_long",
-                  description = "Long-form per-sample taxon relative abundance, filtered to count > min_count_per_sample."),
+                  description = "Long-form per-sample taxon relative abundance, filtered to count >= min_count_per_sample."),
       table_entry(cfg, ds_path(cfg, "relative_abundance/relative_abundance_group.csv"),
                   kind = "composition_group",
                   description = "Per-group mean of the per-sample relative abundance (%) for the top-N taxa plus Others, with n samples per group.")
