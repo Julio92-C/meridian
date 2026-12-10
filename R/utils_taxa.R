@@ -94,38 +94,74 @@ clean_taxa_names <- function(df, cfg = NULL) {
   out
 }
 
-# community_filter(df, cfg, stage) — optional community-level filters for the
-# taxa stages (R/04 taxonomy, R/05 relative abundance, R/06 alpha, R/07 beta,
-# R/08 taxa DA). Off unless `cfg$taxa_filter` is set; gene-based stages do
-# not call it. Applied to a long-form (sample, name, count[, tax_rank]) table:
-#   taxa_filter.rank             keep rows whose Kraken2 rank code is in this
-#                                set (e.g. "S"), using the real `tax_rank`
-#                                column from R/02 instead of the binomial
-#                                word-count heuristic, so strain / subspecies
-#                                rows (S1, S2) are not double-counted against
-#                                their species and two-word higher ranks
-#                                ("Candidatus Saccharibacteria") do not leak in.
-#   taxa_filter.min_sample_reads drop samples whose summed reads at that rank,
-#                                over taxa above filters.min_count_per_sample,
-#                                fall below N. Near-empty samples otherwise
-#                                appear as 100%-one-taxon profiles.
-community_filter <- function(df, cfg, stage = "Taxa") {
-  tf <- cfg$taxa_filter
-  if (is.null(tf) || is.null(df) || nrow(df) == 0) return(df)
+# community_ranks(cfg) — the Kraken2 rank codes the community stages keep.
+# `taxa_filter.rank` unset -> "S" (species; v1.4.0 default). `all` (or a list
+# containing "all") -> NULL = no rank filter (the v1.3 behaviour). Any other
+# list is returned as the set of rank codes to keep.
+community_ranks <- function(cfg) {
+  rk <- cfg$taxa_filter$rank
+  if (is.null(rk)) return("S")
+  rk <- trimws(as.character(unlist(rk)))
+  if (length(rk) == 0 || any(tolower(rk) == "all")) return(NULL)
+  rk
+}
 
-  if (!is.null(tf$rank) && "tax_rank" %in% colnames(df)) {
-    n0 <- nrow(df)
-    rk <- trimws(as.character(df$tax_rank))
-    df <- df[!is.na(rk) & rk %in% tf$rank, , drop = FALSE]
-    pipeline_log(cfg, sprintf("%s: rank filter (%s) kept %d/%d rows",
-                              stage, paste(tf$rank, collapse = ","), nrow(df), n0))
+# community_rank_filter(df, cfg, stage) — the rank step of community_filter().
+# Strict: keeps only rows whose Kraken2 rank is in community_ranks(cfg); rows of
+# unknown rank (NA / blank: taxids missing from the Kraken2 lookup, e.g. new NCBI
+# kingdom-level nodes) are dropped, because their cumulative clade counts would
+# otherwise form one large fake "NA" taxon. Logs rows and reads dropped for
+# unknown rank. No-op under `all`; no tax_rank column -> unfiltered (logged).
+community_rank_filter <- function(df, cfg, stage = "Taxa") {
+  ranks <- community_ranks(cfg)
+  if (is.null(ranks) || is.null(df) || nrow(df) == 0) return(df)
+  if (!"tax_rank" %in% colnames(df)) {
+    pipeline_log(cfg, sprintf("%s: no tax_rank column — rank filter not applied", stage))
+    return(df)
   }
+  n0 <- nrow(df)
+  rk <- trimws(as.character(df$tax_rank))
+  unknown <- is.na(rk) | !nzchar(rk)
+  cnt <- if ("count" %in% colnames(df)) df$count else rep(0, n0)
+  u_reads <- sum(cnt[unknown], na.rm = TRUE)
+  df <- df[!unknown & rk %in% ranks, , drop = FALSE]
+  pipeline_log(cfg, sprintf(
+    "%s: rank filter %s kept %d/%d rows; dropped %d rows (%s reads) with unknown rank",
+    stage, paste(ranks, collapse = ","), nrow(df), n0, sum(unknown), format(u_reads)))
+  df
+}
+
+# community_filter(df, cfg, stage) — rank (and optional sample-depth) filters
+# for the taxa stages (R/04 taxonomy, shared fraction, R/05 relative abundance,
+# R/06 alpha, R/07 beta, R/08 taxa DA). Gene-based stages do not call it.
+# Applied to a long-form (sample, name, count[, tax_rank]) table. The count
+# column is the Re-centrifuge cumulative clade count, so without a rank filter
+# a read counted at a species is counted again at its genus, family ... rows.
+#   taxa_filter.rank             Kraken2 rank codes to keep. Default ["S"]
+#                                (species). `all` keeps every rank. Uses the
+#                                real `tax_rank` column from R/02, so strain /
+#                                subspecies rows (S1, S2) are not double-counted
+#                                against their species and two-word higher ranks
+#                                ("Candidatus Saccharibacteria") do not leak in.
+#                                Strict: rows of UNKNOWN rank (NA / blank) are
+#                                dropped and counted in the log. No tax_rank
+#                                column: nothing is filtered (logged).
+#   taxa_filter.min_sample_reads drop samples whose summed reads at that rank,
+#                                over taxa at or above the count floor
+#                                (filters.min_count_per_sample), fall below N.
+#                                Near-empty samples otherwise appear as
+#                                100%-one-taxon profiles.
+community_filter <- function(df, cfg, stage = "Taxa") {
+  if (is.null(df) || nrow(df) == 0) return(df)
+  tf <- cfg$taxa_filter
+
+  df <- community_rank_filter(df, cfg, stage)
 
   min_reads <- tf$min_sample_reads
   if (!is.null(min_reads) && min_reads > 0) {
-    floor_n <- cfg$filters$min_count_per_sample %||% 0
+    floor_n <- cfg$filters$min_count_per_sample %||% 5
     depth <- df |>
-      dplyr::filter(.data$count > floor_n) |>
+      dplyr::filter(.data$count >= floor_n) |>
       dplyr::group_by(.data$sample) |>
       dplyr::summarise(n = sum(.data$count), .groups = "drop")
     keep <- depth$sample[depth$n >= min_reads]
@@ -137,5 +173,36 @@ community_filter <- function(df, cfg, stage = "Taxa") {
     }
     df <- df[df$sample %in% keep, , drop = FALSE]
   }
+  df
+}
+
+# community_floor_n(cfg, stage_key) — the floor N and where it came from.
+community_floor_n <- function(cfg, stage_key) {
+  for (k in stage_key) {
+    v <- cfg[[k]]$min_count_per_sample
+    if (!is.null(v)) return(list(n = v, src = paste0(k, ".min_count_per_sample")))
+  }
+  v <- cfg$filters$min_count_per_sample
+  if (!is.null(v)) return(list(n = v, src = "filters.min_count_per_sample"))
+  list(n = 5, src = "default")
+}
+
+# community_floor(df, cfg, stage_key, stage_label) — the one per-(taxon, sample)
+# count floor shared by every community stage: keep rows with count >= N, i.e.
+# "at least N reads in that sample". N is `<stage_key>.min_count_per_sample`
+# when set, else `filters.min_count_per_sample`, else 5. `stage_key` may be a
+# vector of keys tried in order (shared fraction / taxa tree also honour the
+# older `taxonomy.min_count_per_sample`). Logs one line per stage. Rows with an
+# NA count are dropped.
+community_floor <- function(df, cfg, stage_key, stage_label = stage_key) {
+  fl <- community_floor_n(cfg, stage_key)
+  n <- fl$n
+  src <- fl$src
+  n0 <- nrow(df)
+  df <- df[!is.na(df$count) & df$count >= n, , drop = FALSE]
+  ranks <- community_ranks(cfg)
+  pipeline_log(cfg, sprintf("%s: rank %s, floor >= %s reads (from %s); kept %d/%d rows",
+                            stage_label, if (is.null(ranks)) "all" else paste(ranks, collapse = ","),
+                            format(n), src, nrow(df), n0))
   df
 }

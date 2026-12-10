@@ -139,121 +139,15 @@ slugify_metric <- function(x) {
   s
 }
 
-run_alpha_diversity <- function(cleaned, cfg) {
-  pipeline_log(cfg, "Alpha diversity")
-  fig_dir <- file.path(cfg$project_root, cfg$outputs$figures_dir, "alpha_diversity")
-  out_dir <- file.path(cfg$project_root, cfg$outputs$datasets_dir)
-  dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
-  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
-
+# Kruskal-Wallis (or patient-permutation) test per metric, family-adjusted over
+# the metrics, plus the violin / bar figures and alpha_stats.txt, written to
+# `fig_dir`. `div` is the per-sample table joined to metadata. `lab_sfx` is
+# appended to titles and log lines (e.g. " (rarefied to 5000 reads)") so the
+# rarefied run is clearly labelled. Returns the stats lines.
+alpha_stats_and_figures <- function(div, metrics, pretty_labels, cfg, fig_dir, lab_sfx = "") {
   ad_cfg <- cfg$alpha_diversity %||% list()
-  source <- ad_cfg$source %||% "auto"
-  sid    <- cfg$metadata$sample_id_col
   group  <- cfg$metadata$group_cols[[1]]
-
-  # ---- Count table for the vegan path, Chao1 and rarefaction --------------
-  # Optional (off by default): alpha_diversity.species_rank_only keeps Kraken2
-  # rank "S" rows only, so a read is not counted again at its genus / family /
-  # order clade rows; alpha_diversity.min_count_per_sample drops taxa with
-  # <= N reads in a sample (single-read Kraken2 calls inflate richness).
-  counts_df <- cleaned$noncontaminants
-  if (!is.null(counts_df)) {
-    if (isTRUE(ad_cfg$species_rank_only) && "tax_rank" %in% colnames(counts_df)) {
-      counts_df <- dplyr::filter(counts_df, .data$tax_rank == "S")
-    }
-    ad_min <- ad_cfg$min_count_per_sample
-    if (!is.null(ad_min)) {
-      counts_df <- dplyr::filter(counts_df, .data$count > ad_min)
-    }
-    counts_df <- community_filter(counts_df, cfg, "Alpha diversity")
-    if (isTRUE(ad_cfg$species_rank_only) || !is.null(ad_min)) {
-      pipeline_log(cfg, sprintf(
-        "Alpha diversity: species rank only = %s, count > %s (%d rows)",
-        isTRUE(ad_cfg$species_rank_only), ad_min %||% "none", nrow(counts_df)
-      ))
-    }
-  }
-
-  # ---- Pick the data source ----------------------------------------------
-  div_wide <- NULL
-  if (source %in% c("auto", "precomputed")) {
-    div_wide <- load_precomputed_diversity(cfg)
-    if (!is.null(div_wide)) {
-      pipeline_log(cfg, sprintf(
-        "Alpha diversity: using precomputed table (%d samples x %d metrics)",
-        nrow(div_wide), ncol(div_wide) - 1
-      ))
-    } else if (source == "precomputed") {
-      pipeline_log(cfg, "Alpha diversity: precomputed forced but unavailable — skipping")
-      return(invisible(NULL))
-    }
-  }
-  if (is.null(div_wide)) {
-    pipeline_log(cfg, "Alpha diversity: computing richness/shannon/simpson via vegan")
-    div_wide <- compute_diversity_from_counts(counts_df)
-  }
-
-  # ---- Augment with Chao1 (PIPELINE_V2_GAPS C2) --------------------------
-  # The precomputed wf-metagenomics CSV doesn't ship Chao1; compute it from
-  # cleaned counts and merge in so the v1.2 fig2_alpha_diversity slot gets
-  # the metric regardless of which source supplied the others.
-  chao_existing <- intersect(c("chao1", "Chao1", "chao_1"), colnames(div_wide))
-  if (length(chao_existing) == 0 && !is.null(counts_df)) {
-    chao <- compute_chao1_from_counts(counts_df)
-    if (!is.null(chao)) {
-      div_wide <- dplyr::left_join(div_wide, chao, by = "sample")
-      pipeline_log(cfg, sprintf(
-        "Alpha diversity: appended Chao1 estimator (%d/%d samples covered)",
-        sum(!is.na(div_wide$chao1)), nrow(div_wide)
-      ))
-    }
-  }
-
-  # ---- Slugify metric column names for safe ggplot2 referencing ----------
-  raw_metric_cols <- setdiff(colnames(div_wide), "sample")
-  metric_lookup   <- setNames(slugify_metric(raw_metric_cols), raw_metric_cols)
-  colnames(div_wide)[match(raw_metric_cols, colnames(div_wide))] <-
-    unname(metric_lookup)
-  pretty_labels <- setNames(raw_metric_cols, unname(metric_lookup))
-
-  # ---- Choose which metrics to plot --------------------------------------
-  available <- setdiff(colnames(div_wide), "sample")
-  requested <- ad_cfg$metrics
-  if (!is.null(requested)) {
-    # Match against either the slug or the pretty label.
-    keep <- unique(c(
-      intersect(requested, available),
-      unname(metric_lookup[intersect(requested, names(metric_lookup))])
-    ))
-    if (length(keep) == 0) {
-      pipeline_log(cfg, sprintf(
-        "Alpha diversity: none of cfg$alpha_diversity$metrics matched (%s) — using all available",
-        paste(requested, collapse = ", ")
-      ))
-      keep <- available
-    }
-    metrics <- keep
-  } else {
-    metrics <- available
-  }
-
-  # ---- Join metadata -----------------------------------------------------
-  meta <- readr::read_csv(
-    file.path(cfg$project_root, cfg$metadata$file), show_col_types = FALSE
-  )
-  div_wide$sample <- as.character(div_wide$sample)
-  meta[[sid]]     <- as.character(meta[[sid]])
-  div <- dplyr::inner_join(div_wide, meta, by = c("sample" = sid))
-  if (!group %in% colnames(div)) {
-    stop(sprintf("Alpha diversity: group column '%s' not in metadata", group))
-  }
-  if (nrow(div) == 0) {
-    pipeline_log(cfg, "Alpha diversity: no samples after metadata join — skipping")
-    return(invisible(NULL))
-  }
-
-  readr::write_csv(div, file.path(out_dir, "alpha_diversity.csv"))
-
+  dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
   # ---- Kruskal-Wallis + plots per metric ---------------------------------
   group_levels <- sort(unique(as.character(div[[group]])))
   pal          <- alpha_palette(group_levels, cfg)
@@ -327,7 +221,7 @@ run_alpha_diversity <- function(cleaned, cfg) {
       if (is.na(p_val_adj)) "NA" else format(p_val_adj, digits = 4)
     )
     stats_lines <- c(stats_lines, line)
-    pipeline_log(cfg, paste("Alpha diversity:", line))
+    pipeline_log(cfg, paste0("Alpha diversity", lab_sfx, ": ", line))
 
     # Boxplot + jittered dots (violin removed per the 2026-06-12 polish
     # spec — the per-sample dots already communicate distribution shape
@@ -343,7 +237,7 @@ run_alpha_diversity <- function(cleaned, cfg) {
                         hjust = 1.05, vjust = 1.4,
                         size = 4.2, colour = "black") +
       ggplot2::labs(x = pretty_var(group), y = pretty_var(label_disp), fill = pretty_var(group),
-                    title = paste(pretty_var(label_disp), "by", tolower(pretty_var(group)))) +
+                    title = paste0(pretty_var(label_disp), " by ", tolower(pretty_var(group)), lab_sfx)) +
       ggplot2::theme_classic() +
       ggplot2::theme(legend.position = "top",
                      plot.title = ggplot2::element_text(hjust = 0.5, face = "bold"),
@@ -377,7 +271,7 @@ run_alpha_diversity <- function(cleaned, cfg) {
         ) +
         ggplot2::scale_fill_manual(values = pal) +
         ggplot2::labs(
-          title = sprintf("%s by %s (%s)", label_disp, group, label_kw),
+          title = sprintf("%s by %s%s (%s)", label_disp, group, lab_sfx, label_kw),
           x = "Sample", y = label_disp
         ) +
         ggplot2::theme_classic() +
@@ -396,6 +290,207 @@ run_alpha_diversity <- function(cleaned, cfg) {
   }
 
   writeLines(stats_lines, file.path(fig_dir, "alpha_stats.txt"))
+  invisible(stats_lines)
+
+}
+
+# (sample x species) matrix rarefied to `depth` reads `iterations` times with
+# vegan::rrarefy; richness, Shannon, Simpson and Chao1 are averaged over the
+# iterations. Samples with fewer than `depth` reads are left out (returned in
+# `excluded`). `depth` is an integer or "min" (smallest sample depth). Seeded
+# with .cp_with_seed(seed) so the result is reproducible and the caller's RNG
+# is untouched. Returns list(div, depth, excluded) or NULL.
+alpha_rarefied_indices <- function(mat, depth, iterations = 100L, seed = 20261005L) {
+  depths <- rowSums(mat)
+  if (identical(tolower(as.character(depth)), "min")) depth <- min(depths)
+  depth <- suppressWarnings(as.integer(depth))
+  if (is.na(depth) || depth < 1L) return(NULL)
+  excluded <- rownames(mat)[depths < depth]
+  mat <- mat[depths >= depth, , drop = FALSE]
+  if (nrow(mat) == 0) return(NULL)
+  iterations <- max(1L, as.integer(iterations))
+  acc <- .cp_with_seed(seed, {
+    sums <- matrix(0, nrow(mat), 4L, dimnames = list(rownames(mat),
+                   c("richness", "shannon", "simpson", "chao1")))
+    for (i in seq_len(iterations)) {
+      r <- suppressWarnings(vegan::rrarefy(mat, sample = depth))
+      ch <- suppressWarnings(vegan::estimateR(r))["S.chao1", ]
+      sums <- sums + cbind(rowSums(r > 0),
+                           vegan::diversity(r, index = "shannon"),
+                           vegan::diversity(r, index = "simpson"),
+                           as.numeric(ch))
+    }
+    sums / iterations
+  })
+  list(div = data.frame(sample = rownames(acc), as.data.frame(acc),
+                        row.names = NULL, check.names = FALSE),
+       depth = depth, excluded = excluded)
+}
+
+# Optional (alpha_diversity.rarefy_depth: integer or "min"; null = off):
+# equal-depth indices on the same species table as the unrarefied ones, written
+# to alpha_diversity_rarefied.csv, with the same tests and figures under
+# <alpha_diversity figures>/rarefied/, labelled "rarefied to N reads".
+run_alpha_rarefied <- function(counts_df, div, meta, cfg, ad_cfg, fig_dir, out_dir) {
+  depth_cfg <- ad_cfg$rarefy_depth
+  if (is.null(depth_cfg) || is.null(counts_df)) return(invisible(NULL))
+  if (!requireNamespace("vegan", quietly = TRUE)) return(invisible(NULL))
+  sid <- cfg$metadata$sample_id_col
+  mat <- counts_to_matrix(counts_df)
+  mat <- mat[intersect(rownames(mat), as.character(div$sample)), , drop = FALSE]
+  if (nrow(mat) < 2) {
+    pipeline_log(cfg, "Alpha diversity (rarefied): <2 samples in count matrix - skipped")
+    return(invisible(NULL))
+  }
+  iters <- ad_cfg$rarefy_iterations %||% 100L
+  rr <- alpha_rarefied_indices(mat, depth_cfg, iters, cluster_seed(cfg))
+  if (is.null(rr)) {
+    pipeline_log(cfg, sprintf(
+      "Alpha diversity (rarefied): invalid or unreachable rarefy_depth '%s' - skipped",
+      as.character(depth_cfg)))
+    return(invisible(NULL))
+  }
+  lab_sfx <- sprintf(" (rarefied to %d reads)", rr$depth)
+  pipeline_log(cfg, sprintf(
+    "Alpha diversity%s: %d iteration(s), %d/%d samples kept; below depth, left out: %s",
+    lab_sfx, as.integer(iters), nrow(rr$div), nrow(mat),
+    if (length(rr$excluded) == 0) "none" else paste(sort(rr$excluded), collapse = ", ")))
+  div_r <- dplyr::inner_join(rr$div, meta, by = c("sample" = sid))
+  if (nrow(div_r) < 2) return(invisible(NULL))
+  readr::write_csv(div_r, file.path(out_dir, "alpha_diversity_rarefied.csv"))
+  m_r <- c("richness", "shannon", "simpson", "chao1")
+  req <- ad_cfg$metrics
+  if (!is.null(req) && length(intersect(req, m_r)) > 0) m_r <- intersect(m_r, req)
+  alpha_stats_and_figures(div_r, m_r, setNames(m_r, m_r), cfg,
+                          file.path(fig_dir, "rarefied"), lab_sfx = lab_sfx)
+  invisible(div_r)
+}
+
+run_alpha_diversity <- function(cleaned, cfg) {
+  pipeline_log(cfg, "Alpha diversity")
+  fig_dir <- file.path(cfg$project_root, cfg$outputs$figures_dir, "alpha_diversity")
+  out_dir <- file.path(cfg$project_root, cfg$outputs$datasets_dir)
+  dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  ad_cfg <- cfg$alpha_diversity %||% list()
+  source <- ad_cfg$source %||% "auto"
+  sid    <- cfg$metadata$sample_id_col
+  group  <- cfg$metadata$group_cols[[1]]
+
+  # ---- Count table for the vegan path, Chao1 and rarefaction --------------
+  # Species rank by default (community_filter: taxa_filter.rank, default "S"),
+  # so a read is not counted again at its genus / family / order clade rows;
+  # then the shared count floor (community_floor: alpha_diversity.min_count_per_sample,
+  # else filters.min_count_per_sample, else 5; count >= N).
+  # alpha_diversity.species_rank_only is deprecated: true is the default now;
+  # false keeps all ranks for alpha diversity only (back-compat).
+  cfg_ad <- cfg
+  if (!is.null(ad_cfg$species_rank_only)) {
+    pipeline_log(cfg, sprintf(paste0(
+      "Alpha diversity: alpha_diversity.species_rank_only is deprecated (species rank is the default; ",
+      "use taxa_filter.rank: all to keep every rank) - honoured as %s"),
+      isTRUE(ad_cfg$species_rank_only)))
+    if (isFALSE(ad_cfg$species_rank_only)) {
+      cfg_ad$taxa_filter$rank <- "all"
+    } else if (is.null(community_ranks(cfg))) {
+      cfg_ad$taxa_filter$rank <- "S"
+    }
+  }
+  counts_df <- cleaned$noncontaminants
+  if (!is.null(counts_df)) {
+    counts_df <- community_filter(counts_df, cfg_ad, "Alpha diversity")
+    counts_df <- community_floor(counts_df, cfg_ad, "alpha_diversity", "Alpha diversity")
+  }
+
+  # ---- Pick the data source ----------------------------------------------
+  div_wide <- NULL
+  if (source %in% c("auto", "precomputed")) {
+    div_wide <- load_precomputed_diversity(cfg)
+    if (!is.null(div_wide)) {
+      pipeline_log(cfg, sprintf(
+        "Alpha diversity: using precomputed table (%d samples x %d metrics)",
+        nrow(div_wide), ncol(div_wide) - 1
+      ))
+      pipeline_log(cfg, paste0(
+        "Alpha diversity: WARNING - the precomputed indices are NOT species-rank filtered ",
+        "or count-floored; set alpha_diversity.source: computed to apply the v1.4.0 defaults"))
+    } else if (source == "precomputed") {
+      pipeline_log(cfg, "Alpha diversity: precomputed forced but unavailable — skipping")
+      return(invisible(NULL))
+    }
+  }
+  if (is.null(div_wide)) {
+    pipeline_log(cfg, "Alpha diversity: computing richness/shannon/simpson via vegan")
+    div_wide <- compute_diversity_from_counts(counts_df)
+  }
+
+  # ---- Augment with Chao1 (PIPELINE_V2_GAPS C2) --------------------------
+  # The precomputed wf-metagenomics CSV doesn't ship Chao1; compute it from
+  # cleaned counts and merge in so the v1.2 fig2_alpha_diversity slot gets
+  # the metric regardless of which source supplied the others.
+  chao_existing <- intersect(c("chao1", "Chao1", "chao_1"), colnames(div_wide))
+  if (length(chao_existing) == 0 && !is.null(counts_df)) {
+    chao <- compute_chao1_from_counts(counts_df)
+    if (!is.null(chao)) {
+      div_wide <- dplyr::left_join(div_wide, chao, by = "sample")
+      pipeline_log(cfg, sprintf(
+        "Alpha diversity: appended Chao1 estimator (%d/%d samples covered)",
+        sum(!is.na(div_wide$chao1)), nrow(div_wide)
+      ))
+    }
+  }
+
+  # ---- Slugify metric column names for safe ggplot2 referencing ----------
+  raw_metric_cols <- setdiff(colnames(div_wide), "sample")
+  metric_lookup   <- setNames(slugify_metric(raw_metric_cols), raw_metric_cols)
+  colnames(div_wide)[match(raw_metric_cols, colnames(div_wide))] <-
+    unname(metric_lookup)
+  pretty_labels <- setNames(raw_metric_cols, unname(metric_lookup))
+
+  # ---- Choose which metrics to plot --------------------------------------
+  available <- setdiff(colnames(div_wide), "sample")
+  requested <- ad_cfg$metrics
+  if (!is.null(requested)) {
+    # Match against either the slug or the pretty label.
+    keep <- unique(c(
+      intersect(requested, available),
+      unname(metric_lookup[intersect(requested, names(metric_lookup))])
+    ))
+    if (length(keep) == 0) {
+      pipeline_log(cfg, sprintf(
+        "Alpha diversity: none of cfg$alpha_diversity$metrics matched (%s) — using all available",
+        paste(requested, collapse = ", ")
+      ))
+      keep <- available
+    }
+    metrics <- keep
+  } else {
+    metrics <- available
+  }
+
+  # ---- Join metadata -----------------------------------------------------
+  meta <- readr::read_csv(
+    file.path(cfg$project_root, cfg$metadata$file), show_col_types = FALSE
+  )
+  div_wide$sample <- as.character(div_wide$sample)
+  meta[[sid]]     <- as.character(meta[[sid]])
+  div <- dplyr::inner_join(div_wide, meta, by = c("sample" = sid))
+  if (!group %in% colnames(div)) {
+    stop(sprintf("Alpha diversity: group column '%s' not in metadata", group))
+  }
+  if (nrow(div) == 0) {
+    pipeline_log(cfg, "Alpha diversity: no samples after metadata join — skipping")
+    return(invisible(NULL))
+  }
+
+  readr::write_csv(div, file.path(out_dir, "alpha_diversity.csv"))
+
+  alpha_stats_and_figures(div, metrics, pretty_labels, cfg, fig_dir)
+
+  # ---- Optional rarefied (equal-depth) indices ----------------------------
+  run_alpha_rarefied(counts_df, div, meta, cfg, ad_cfg, fig_dir, out_dir)
+  pal <- alpha_palette(sort(unique(as.character(div[[group]]))), cfg)   # rarefaction curves below
 
   # ---- Rarefaction curves (PIPELINE_V2_GAPS C1) ---------------------------
   # vegan::rarecurve subsamples each sample down to step-spaced sizes and

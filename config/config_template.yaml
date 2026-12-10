@@ -73,6 +73,12 @@ taxid_fixes_file: "Metadata/taxid_fixes.csv"
 # --------------------------------------------------------------------------- #
 filters:
   min_count_per_sample:   17        # original cleanData.R floor
+                                    # One floor for every community stage (taxonomy, shared
+                                    # fraction, taxa tree, relative abundance, alpha, beta,
+                                    # taxa DA): a taxon is kept in a sample only with
+                                    # count >= N reads. A stage block can override it with its
+                                    # own `min_count_per_sample`; unset everywhere = 5.
+                                    # (The network stage has its own thresholds.)
   min_count_for_species:  500       # species count bar chart cutoff
   min_prevalence_aldex:   2         # ALDEx2 low-prevalence filter
 
@@ -96,6 +102,27 @@ stages:
   network:                true
   report:                 true
   panels:                 true      # publication panels + supplementary XLSX
+
+# --------------------------------------------------------------------------- #
+# Community stages: rank and equal-depth options (all optional).              #
+# --------------------------------------------------------------------------- #
+# taxa_filter:
+#   rank: ["S"]               # default: species only, in every community stage. The count
+#                             # column is a cumulative clade count, so without a rank filter
+#                             # a read counted at a species is counted again at its genus,
+#                             # family ... rows. `all` keeps every rank (v1.3 behaviour);
+#                             # any other list keeps those Kraken2 rank codes.
+#   min_sample_reads: 0       # drop samples with fewer reads than this at that rank
+# alpha_diversity:
+#   rarefy_depth: ~           # null (default) = off; an integer = rarefy to that many reads;
+#                             # "min" = the smallest sample depth. Writes
+#                             # alpha_diversity_rarefied.csv and the same tests / figures
+#                             # (figures/alpha_diversity/rarefied/), alongside the unchanged
+#                             # unrarefied outputs. Samples below the depth are left out.
+#   rarefy_iterations: 100    # indices are averaged over this many rarefactions
+#                             # (seeded with stats.cluster_seed)
+#   species_rank_only: ~      # DEPRECATED: species rank is the default; false keeps all
+#                             # ranks for alpha diversity only (prefer taxa_filter.rank: all)
 
 # --------------------------------------------------------------------------- #
 # Shared fraction of species between groups (R/04_shared_fraction.R) and the  #
