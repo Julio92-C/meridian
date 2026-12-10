@@ -231,6 +231,21 @@ apptainer run \
 A zero exit code plus the expected artifacts under the bound study dir
 (manifest JSON, panel PNGs, Quarto HTML report) constitutes a passing full run.
 
+### Public project configs (`project_root: "<local>/..."`)
+
+The configs under `projects/` are published with a placeholder `project_root`
+(`"<local>/..."`) because the study data lives outside the repository. Point
+them at your copy of the data in one of two ways:
+
+- **Environment override** (container or native): set `MERIDIAN_PROJECT_ROOT`
+  to the study directory, as in the `docker run` / `apptainer run` examples
+  above. It wins over the config's `project_root`.
+- **Local untracked copy**: copy the config to a new `projects/<name>/`
+  folder, set `project_root` to the real path and run that copy. New folders
+  under `projects/` are git-ignored by default (only the public projects are
+  allow-listed in `.gitignore`), so private study configs cannot be committed
+  by accident, and they are excluded from the image by `.dockerignore`.
+
 ---
 
 ## 🗂️ Repository layout

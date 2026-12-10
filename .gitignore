@@ -62,3 +62,12 @@ scripts/_diag_*
 projects/*/_*.log
 ~$*
 /docs/manuscript/_literature/
+
+# Study projects: private by default. Only the public / demo projects below are
+# tracked; to publish another one, add it to this allow-list on purpose.
+/projects/*
+!/projects/chicken_batch1/
+!/projects/chicken_batch2/
+!/projects/hospital_microbiome/
+!/projects/hospital_wastewater_eg/
+!/projects/wetlands_flyway/
