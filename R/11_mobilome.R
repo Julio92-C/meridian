@@ -15,7 +15,7 @@
 #   venn_replicons.png             Plasmid replicons (GENEs) shared across groups
 #   alpha_<metric>_violin.png      Violin + boxplot + KW annotation
 #   alpha_<metric>_bar.png         Per-sample bar plot faceted by group
-#   mge_abundance_violin.png       Per-(sample,gene) log(TPM) by group + KW
+#   mge_abundance_violin.png       Per-sample mean log(TPM+1) by group + KW
 #   pcoa.png                       MGE-profile PCoA, PERMANOVA / PERMDISP
 #   pheatmap_genes.png             Replicon × sample, Family row sidebar
 #   pheatmap_replicon_families.png Family × sample (GT yellow-cyan-magenta)
@@ -87,7 +87,10 @@ run_mobilome <- function(cleaned, cfg) {
 
   # ---- (1) Alpha diversity on gene-level TPM ---------------------------
   alpha_metric <- mcfg$alpha_metric %||% "richness"
-  alpha <- ge_compute_alpha(pfdb, group)
+  # Analysed samples with no hit in this database count as richness 0 /
+  # Shannon 0 (not dropped), so the KW tests see the whole cohort.
+  alpha <- ge_compute_alpha(pfdb, group,
+                            samples = ge_analysed_samples(cleaned, cfg, group))
   readr::write_csv(alpha, file.path(ds_dir, "alpha_diversity.csv"))
 
   # Pre-pass: compute both per-metric KW p-values before rendering so we
