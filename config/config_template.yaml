@@ -50,6 +50,10 @@ metadata:
   controls: []
   #   - CTRL1
   #   - CTRL2
+  # Controls declared here but ALL absent from the Re-centrifuge columns are an
+  # error (usually a name mismatch). Set this to true only when the controls
+  # were already subtracted upstream, so R/02 skips the baseline on purpose.
+  controls_upstream_subtracted: false
   # Optional: compare each sample only with the controls that share its value
   # in these metadata columns, tried in order (controls need metadata rows).
   # E.g. [seq_run, batch]: a sample's own run's controls, else its batch's;
