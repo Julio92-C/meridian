@@ -167,11 +167,14 @@ clean_data <- function(inputs, cfg) {
   rcf <- rcf[, keep_cols]
   names(rcf)[names(rcf) == "Samples"] <- "taxid"
   # Sample names are kept whole, dots included ("S1.2" stays "S1.2"): strip
-  # only the path prefix ("<dir>/<sample>") and a readr-style "...N"
-  # de-duplication suffix. The three cnt/una/sco columns per sample share one
+  # only the path prefix ("<dir>/<sample>"), a readr-style "...N"
+  # de-duplication suffix and one known file extension. The three cnt/una/sco columns per sample share one
   # header and only the first is kept above, so no ".N" suffix is left to cut.
   new_names <- sub("^.*/", "", colnames(rcf))
   new_names <- sub("\\.\\.\\.[0-9]+$", "", new_names)
+  # Then one trailing Kraken2/Re-centrifuge file extension ("S1.2.rcf" -> "S1.2").
+  new_names <- sub("\\.(rcf|kreport2?|kraken2?|report|krk|out|txt|tsv)(\\.gz)?$", "", new_names,
+                   ignore.case = TRUE)
   dup_names <- unique(new_names[duplicated(new_names)])
   if (length(dup_names) > 0) {
     stop(sprintf(

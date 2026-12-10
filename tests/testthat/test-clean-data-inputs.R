@@ -147,3 +147,16 @@ test_that("names containing filtered words are kept; the intended rows are remov
                     "Candidatus unclassified_sp"))
   expect_true(any(grepl("Name filter [(]Re-centrifuge[)].*root x2", logged)))
 })
+
+test_that("file extensions are stripped once; names without one are unchanged", {
+  smp <- c("S1.2", "S3", "S4.1")
+  inp <- make_inputs(smp, rbind(abri("S1.2", 5), abri("S3", 5), abri("S4.1", 5)))
+  nm <- names(inp$recentrifuge)
+  nm[nm == "Kraken_outputs/S1.2"] <- "kraken/S1.2.rcf"
+  nm[nm == "Kraken_outputs/S3"]   <- "kraken/S3.rcf"
+  nm[nm == "Kraken_outputs/S4.1"] <- "kraken/S4.1"
+  names(inp$recentrifuge) <- nm
+  res <- clean_data(inp, make_cfg())
+  expect_setequal(unique(res$noncontaminants$sample), smp)
+  expect_setequal(res$merged$sample, smp)
+})
