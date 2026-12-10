@@ -2,8 +2,11 @@ name: container
 
 # Builds the MERIDIAN analysis-layer image.
 #  - Pull requests touching the container files  -> BUILD ONLY (validation, no push).
-#  - Pushing a v* tag                            -> build AND push to ghcr.io.
+#  - Pushing a v* tag                            -> build, then push to ghcr.io (second job).
 #  - Manual dispatch                             -> build; push only if 'push' input is true.
+#
+# Third-party actions are pinned to full commit SHAs (the tag is in the trailing
+# comment); bump them deliberately. Only the push job holds packages: write.
 on:
   pull_request:
     paths:
@@ -21,6 +24,11 @@ on:
         type: boolean
         default: false
 
+# Least privilege by default; the push job below is the only one that can write
+# packages.
+permissions:
+  contents: read
+
 concurrency:
   group: container-${{ github.ref }}
   cancel-in-progress: true
@@ -30,10 +38,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # The Bioconductor base + ~283-package renv restore is large; reclaim
       # runner disk so the build does not run out of space (~20 GB freed).
@@ -42,30 +49,16 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Decide whether to push
-        id: gate
+      - name: Free disk space
         run: |
-          if [ "${{ github.event_name }}" = "push" ] || \
-             { [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.push }}" = "true" ]; }; then
-            echo "push=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "push=false" >> "$GITHUB_OUTPUT"
-          fi
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
 
-      - name: Log in to ghcr.io
-        if: steps.gate.outputs.push == 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Image metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/meridian
           tags: |
@@ -75,7 +68,7 @@ jobs:
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build image (load into local docker)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           load: true
@@ -96,9 +89,46 @@ jobs:
             --entrypoint Rscript "$IMG" \
             -e "cat('libPaths:', .libPaths(), sep='\n'); library(ALDEx2); cat('READONLY OK\n')"
 
-      - name: Push to ghcr.io (tags / dispatch only)
-        if: steps.gate.outputs.push == 'true'
-        run: |
-          printf '%s\n' "${{ steps.meta.outputs.tags }}" | while read -r t; do
-            [ -n "$t" ] && echo "pushing $t" && docker push "$t"
-          done
+  # Push only for v* tags and manual dispatch with push=true. Rebuilds from the
+  # layer cache the build job just filled, so the pushed image is the one that
+  # passed the smoke test, and this is the only job with packages: write.
+  push:
+    needs: build
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.push)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/meridian
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+            type=ref,event=pr
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - name: Build and push to ghcr.io
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

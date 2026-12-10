@@ -184,7 +184,10 @@ git_short_sha <- function(repo_root) {
 
 stage_status <- function(cfg, name, stage_times) {
   default <- isTRUE(.STAGE_DEFAULT_ENABLED[[name]])
-  enabled <- isTRUE(cfg$stages[[name]] %||% default)
+  # enabled_stages() is the runner's own list, so daa_tree (which needs
+  # differential_abundance) is "skipped" here exactly when it did not run.
+  enabled <- if (name %in% names(.STAGE_OUTPUT_DIRS))
+    name %in% enabled_stages(cfg) else isTRUE(cfg$stages[[name]] %||% default)
   if (!enabled) return("skipped")
   # Errors caught by run_pipeline.R's stage safety net win over partial
   # artifacts the stage may have written before failing.

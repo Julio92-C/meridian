@@ -58,29 +58,9 @@ padj_summary_reset(cfg, "ge_alpha_kw")
 
 # Build the ordered list of stages that will actually run, so we can show
 # "[i/n  pct%] stage_name" progress in the log as each one starts/finishes.
-enabled_names <- c(
-  "load_inputs",
-  if (isTRUE(cfg$stages$clean_data))             "clean_data",
-  if (isTRUE(cfg$stages$normalisation))          "normalisation",
-  if (isTRUE(cfg$stages$taxonomy))               "taxonomy",
-  if (isTRUE(cfg$stages$shared_fraction %||% TRUE)) "shared_fraction",
-  if (isTRUE(cfg$stages$taxa_tree %||% TRUE))       "taxa_tree",
-  if (isTRUE(cfg$stages$relative_abundance))     "relative_abundance",
-  if (isTRUE(cfg$stages$alpha_diversity))        "alpha_diversity",
-  if (isTRUE(cfg$stages$beta_diversity))         "beta_diversity",
-  if (isTRUE(cfg$stages$differential_abundance)) "differential_abundance",
-  if (isTRUE(cfg$stages$daa_tree %||% TRUE) && isTRUE(cfg$stages$differential_abundance)) "daa_tree",
-  if (isTRUE(cfg$stages$resistome))              "resistome",
-  if (isTRUE(cfg$stages$virulome))               "virulome",
-  if (isTRUE(cfg$stages$mobilome))               "mobilome",
-  if (isTRUE(cfg$stages$network))                "network",
-  if (isTRUE(cfg$stages$report))                 "report",
-  # Panels runs BEFORE manifest so the manifest catalogues the rendered
-  # composites (the build_stages_index() helper in R/14 scans the output
-  # dirs panels just wrote to).
-  if (isTRUE(cfg$stages$panels   %||% TRUE))     "panels",
-  if (isTRUE(cfg$stages$manifest %||% TRUE))     "manifest"
-)
+# (enabled_stages() lives in R/utils_stage_outputs.R so the report and the
+# manifest agree with the runner on what ran.)
+enabled_names <- enabled_stages(cfg)
 total_stages <- length(enabled_names)
 stage_idx    <- 0L
 # Accumulators for the per-stage breakdown printed at the end of the run.
@@ -133,6 +113,10 @@ run_stage <- function(name, fn) {
   pct <- round(100 * (stage_idx - 1) / total_stages)
   pipeline_log(cfg, sprintf("[%d/%d %3d%%] %s — start",
                             stage_idx, total_stages, pct, name))
+  # Drop this stage's outputs from earlier runs BEFORE anything else (also
+  # before the upstream-skip below), so whatever is on disk afterwards was
+  # written by this run. See R/utils_stage_outputs.R.
+  clear_stage_outputs(cfg, name)
   up <- upstream_failed(name, names(stage_errors))
   if (length(up) > 0) {
     pipeline_log(cfg, sprintf("upstream stage %s failed — skipping %s",
@@ -179,32 +163,9 @@ if (!is.null(cleaned)) {
   run_stage("network",                function() run_network(cleaned, cfg))
 }
 
-run_stage("report", function() {
-  report_src <- file.path(repo_root, "templates", "report.qmd")
-  report_out <- file.path(cfg$project_root, cfg$outputs$report_html)
-  if (file.exists(report_src) && nzchar(Sys.which("quarto"))) {
-    pipeline_log(cfg, "Rendering Quarto HTML report")
-    cfg_abs <- normalizePath(cfg_path, winslash = "/", mustWork = TRUE)
-    dir.create(dirname(report_out), recursive = TRUE, showWarnings = FALSE)
-    # Render in place — passing --output-dir / --output on Windows breaks
-    # Quarto's lookup of its own report_files/ support dir during embed.
-    # Format (`dashboard`) is set in the .qmd YAML; don't pass --to here.
-    system2("quarto", c("render", report_src,
-                        "-P", paste0("config=", cfg_abs)))
-    stem      <- tools::file_path_sans_ext(basename(report_src))
-    default_h <- file.path(dirname(report_src), paste0(stem, ".html"))
-    files_dir <- file.path(dirname(report_src), paste0(stem, "_files"))
-    if (file.exists(default_h)) {
-      file.copy(default_h, report_out, overwrite = TRUE)
-      file.remove(default_h)
-    }
-    # embed-resources inlines everything; the staging _files/ dir is not
-    # needed once the HTML is copied to its destination.
-    if (dir.exists(files_dir)) unlink(files_dir, recursive = TRUE, force = TRUE)
-  } else {
-    pipeline_log(cfg, "Quarto not found or report.qmd missing — skipping HTML")
-  }
-})
+# Fails the stage (stage_errors.csv, `strict`) when Quarto fails; see
+# render_report() in R/utils_stage_outputs.R.
+run_stage("report", function() render_report(cfg, cfg_path, repo_root))
 
 # Publication panels + supplementary tables XLSX. Runs BEFORE manifest so
 # the manifest can catalogue the rendered composites (R/13 builds its

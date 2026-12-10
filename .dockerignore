@@ -20,7 +20,9 @@ Rplots.pdf
 .gitignore
 .githooks/
 
-# NOTE: projects/ is intentionally NOT excluded. In this repo projects/<slug>/
-# holds only small config.yaml / prep scripts (no study data — data lives under
-# the mounted project_root), and the "reproduce the manuscript" invocation bakes
-# projects/chicken_batch1/config.yaml into the image.
+# Study projects stay out of the image, except the demo project the
+# "reproduce the manuscript" invocation uses (projects/chicken_batch1). Other
+# projects (including private ones) are supplied at run time via a bind mount.
+# tests/fixtures is NOT excluded: it is the self-contained smoke-run input.
+projects/*
+!projects/chicken_batch1

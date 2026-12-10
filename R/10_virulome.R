@@ -276,7 +276,9 @@ run_virulome <- function(cleaned, cfg) {
   # whole matrix; stars annotated on the heatmap cells.
   arg_csv <- file.path(cfg$project_root, cfg$outputs$datasets_dir,
                        "resistome/drug_class_per_sample_TPM.csv")
-  if (file.exists(arg_csv) && nrow(vfdb_fun) > 0 &&
+  # Only when resistome ran (and did not fail) in this run: its folder is
+  # otherwise a leftover from an earlier one.
+  if (stage_ran(cfg, "resistome") && file.exists(arg_csv) && nrow(vfdb_fun) > 0 &&
       requireNamespace("pheatmap", quietly = TRUE)) {
     arg_long <- readr::read_csv(arg_csv, show_col_types = FALSE)
     vf_long  <- vfdb_fun |>

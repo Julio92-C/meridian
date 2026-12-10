@@ -3,6 +3,7 @@
 # "failed" even when they wrote partial artifacts.
 source(file.path("..", "..", "R", "00_setup.R"))
 source(file.path("..", "..", "R", "14_manifest.R"))
+source(file.path("..", "..", "R", "utils_stage_outputs.R"))  # stage_status() uses enabled_stages()
 
 test_that("read_stage_errors is empty without a file and reads written rows", {
   root <- file.path(tempdir(), "stage_err_test"); unlink(root, recursive = TRUE)
