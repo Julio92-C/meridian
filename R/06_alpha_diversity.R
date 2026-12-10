@@ -139,6 +139,233 @@ slugify_metric <- function(x) {
   s
 }
 
+# Kruskal-Wallis (or patient-permutation) test per metric, family-adjusted over
+# the metrics, plus the violin / bar figures and alpha_stats.txt, written to
+# `fig_dir`. `div` is the per-sample table joined to metadata. `lab_sfx` is
+# appended to titles and log lines (e.g. " (rarefied to 5000 reads)") so the
+# rarefied run is clearly labelled. Returns the stats lines.
+alpha_stats_and_figures <- function(div, metrics, pretty_labels, cfg, fig_dir, lab_sfx = "") {
+  ad_cfg <- cfg$alpha_diversity %||% list()
+  group  <- cfg$metadata$group_cols[[1]]
+  dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+  # ---- Kruskal-Wallis + plots per metric ---------------------------------
+  group_levels <- sort(unique(as.character(div[[group]])))
+  pal          <- alpha_palette(group_levels, cfg)
+  show_bar     <- ad_cfg$bar_plot %||% TRUE
+  stats_lines  <- character()
+
+  # Pre-pass: run KW once per metric and collect raw p-values into one
+  # vector so we can family-adjust across all metrics (richness / Shannon
+  # / Simpson / Chao1 / ...) before annotating any plot. Without this the
+  # 9-metric grid effectively performs 9 uncorrected tests of the same
+  # "treatment shifted alpha diversity" claim. Method via
+  # cfg$stats$padjust_method (default BH; flip to BY for the
+  # arbitrary-dependence variant).
+  pad_method <- padjust_method(cfg)
+  kw_p_raw   <- setNames(rep(NA_real_, length(metrics)), metrics)
+  # Patient-aware mode (cfg$stats$random_effect_tests): same KW H statistic,
+  # p from a cluster-respecting permutation null (R/utils_cluster_perm.R).
+  use_cl <- cluster_tests_enabled(cfg)
+  kw_tag <- NULL
+  for (m in metrics) {
+    sub <- div[!is.na(div[[m]]), , drop = FALSE]
+    if (nrow(sub) < 2 || dplyr::n_distinct(sub[[group]]) < 2) next
+    kw <- tryCatch(
+      if (use_cl) {
+        cluster_kw(sub[[m]], sub[[group]], cluster_vector(cfg, sub$sample),
+                   nperm = cluster_nperm(cfg), seed = cluster_seed(cfg))
+      } else {
+        kruskal.test(reformulate(group, m), data = sub)
+      },
+      error = function(e) NULL
+    )
+    if (!is.null(kw)) kw_p_raw[[m]] <- kw$p.value
+    if (use_cl && !is.null(kw)) kw_tag <- cluster_tag(kw)
+  }
+  if (!is.null(kw_tag)) {
+    pipeline_log(cfg, sprintf("Alpha diversity: KW p-values via %s (%s)",
+                              kw_tag, cfg$metadata$random_effect))
+  }
+  kw_p_adj <- padjust_p(kw_p_raw, cfg)
+
+  # Short display labels: precomputed wf-metagenomics CSV ships
+  # "Shannon diversity index" / "Simpson diversity index" — long form
+  # collides with the shorter axis labels used by the GE-side violins
+  # ("Shannon"). Trim the redundant " diversity index" suffix for
+  # display only; the slug (e.g. shannon_diversity_index) and the
+  # manifest label remain unchanged.
+  display_label <- function(s) sub("\\s+diversity index$", "", s)
+
+  for (m in metrics) {
+    label <- pretty_labels[[m]] %||% m
+    label_disp <- display_label(label)
+    sub   <- div[!is.na(div[[m]]), , drop = FALSE]
+    if (nrow(sub) < 2 || dplyr::n_distinct(sub[[group]]) < 2) {
+      pipeline_log(cfg, sprintf("Alpha diversity: %s — not enough data for KW", label))
+      next
+    }
+    p_val     <- kw_p_raw[[m]]
+    p_val_adj <- kw_p_adj[[m]]
+    label_kw <- sprintf(
+      "%s = %s   |   p_adj (%s) = %s",
+      if (use_cl) "KW p (patient perm)" else "KW p",
+      if (is.na(p_val))     "NA" else format(p_val,     digits = 3),
+      pad_method,
+      if (is.na(p_val_adj)) "NA" else format(p_val_adj, digits = 3)
+    )
+    line <- sprintf(
+      "%s ~ %s: p_raw = %s, p_adj (%s) = %s",
+      label, group,
+      if (is.na(p_val))     "NA" else format(p_val,     digits = 4),
+      pad_method,
+      if (is.na(p_val_adj)) "NA" else format(p_val_adj, digits = 4)
+    )
+    stats_lines <- c(stats_lines, line)
+    pipeline_log(cfg, paste0("Alpha diversity", lab_sfx, ": ", line))
+
+    # Boxplot + jittered dots (violin removed per the 2026-06-12 polish
+    # spec — the per-sample dots already communicate distribution shape
+    # without the extra visual weight of the violin envelope). KW
+    # annotation parked in the upper-right corner with a small inset.
+    p_violin <- ggplot2::ggplot(sub,
+        ggplot2::aes(x = .data[[group]], y = .data[[m]], fill = .data[[group]])) +
+      ggplot2::geom_boxplot(width = 0.55, outlier.shape = NA, alpha = 0.55) +
+      ggplot2::geom_jitter(width = 0.12, size = 1.7, alpha = 0.85) +
+      ggplot2::scale_fill_manual(values = pal) +
+      ggplot2::scale_y_continuous(expand = stats_headroom(1)) +
+      ggplot2::annotate("text", x = Inf, y = Inf, label = label_kw,
+                        hjust = 1.05, vjust = 1.4,
+                        size = 4.2, colour = "black") +
+      ggplot2::labs(x = pretty_var(group), y = pretty_var(label_disp), fill = pretty_var(group),
+                    title = paste0(pretty_var(label_disp), " by ", tolower(pretty_var(group)), lab_sfx)) +
+      ggplot2::theme_classic() +
+      ggplot2::theme(legend.position = "top",
+                     plot.title = ggplot2::element_text(hjust = 0.5, face = "bold"),
+                     text       = ggplot2::element_text(size = 13))
+
+    save_panel_ggplot(file.path(fig_dir, paste0(m, "_violin.png")),
+                    p_violin, width = 7, height = 5, dpi = 300)
+
+    # Per-sample bar plot, faceted by group, with overall mean line +
+    # per-group mean line (PIPELINE_V2_GAPS A1). facet_wrap matches the
+    # group column on the geom_hline tibble so each panel gets its own
+    # group mean.
+    if (isTRUE(show_bar)) {
+      mean_val <- mean(sub[[m]], na.rm = TRUE)
+      group_means <- sub |>
+        dplyr::group_by(.data[[group]]) |>
+        dplyr::summarise(grp_mean = mean(.data[[m]], na.rm = TRUE),
+                         .groups = "drop")
+      p_bar <- ggplot2::ggplot(sub,
+          ggplot2::aes(x = sample, y = .data[[m]], fill = .data[[group]])) +
+        ggplot2::geom_bar(stat = "identity") +
+        ggplot2::geom_hline(yintercept = mean_val,
+                            linetype = "dashed", colour = "red") +
+        ggplot2::geom_hline(data = group_means,
+                            ggplot2::aes(yintercept = .data$grp_mean),
+                            linetype = "dashed", colour = "black",
+                            linewidth = 0.7) +
+        ggplot2::geom_text(
+          ggplot2::aes(label = round(.data[[m]], 2)),
+          vjust = -0.5, size = 3
+        ) +
+        ggplot2::scale_fill_manual(values = pal) +
+        ggplot2::labs(
+          title = sprintf("%s by %s%s (%s)", label_disp, group, lab_sfx, label_kw),
+          x = "Sample", y = label_disp
+        ) +
+        ggplot2::theme_classic() +
+        ggplot2::theme(
+          legend.position = "none",
+          plot.title      = ggplot2::element_text(hjust = 0.5, face = "bold"),
+          axis.text.x     = ggplot2::element_text(angle = 45, hjust = 1),
+          text            = ggplot2::element_text(size = 13)
+        ) +
+        ggplot2::facet_wrap(stats::as.formula(paste("~", group)),
+                            scales = "free_x", nrow = 1)
+      bw <- max(8, 0.5 * nrow(sub) + 3)
+      save_panel_ggplot(file.path(fig_dir, paste0(m, "_bar.png")),
+                      p_bar, width = bw, height = 5, dpi = 300)
+    }
+  }
+
+  writeLines(stats_lines, file.path(fig_dir, "alpha_stats.txt"))
+  invisible(stats_lines)
+
+}
+
+# (sample x species) matrix rarefied to `depth` reads `iterations` times with
+# vegan::rrarefy; richness, Shannon, Simpson and Chao1 are averaged over the
+# iterations. Samples with fewer than `depth` reads are left out (returned in
+# `excluded`). `depth` is an integer or "min" (smallest sample depth). Seeded
+# with .cp_with_seed(seed) so the result is reproducible and the caller's RNG
+# is untouched. Returns list(div, depth, excluded) or NULL.
+alpha_rarefied_indices <- function(mat, depth, iterations = 100L, seed = 20261005L) {
+  depths <- rowSums(mat)
+  if (identical(tolower(as.character(depth)), "min")) depth <- min(depths)
+  depth <- suppressWarnings(as.integer(depth))
+  if (is.na(depth) || depth < 1L) return(NULL)
+  excluded <- rownames(mat)[depths < depth]
+  mat <- mat[depths >= depth, , drop = FALSE]
+  if (nrow(mat) == 0) return(NULL)
+  iterations <- max(1L, as.integer(iterations))
+  acc <- .cp_with_seed(seed, {
+    sums <- matrix(0, nrow(mat), 4L, dimnames = list(rownames(mat),
+                   c("richness", "shannon", "simpson", "chao1")))
+    for (i in seq_len(iterations)) {
+      r <- suppressWarnings(vegan::rrarefy(mat, sample = depth))
+      ch <- suppressWarnings(vegan::estimateR(r))["S.chao1", ]
+      sums <- sums + cbind(rowSums(r > 0),
+                           vegan::diversity(r, index = "shannon"),
+                           vegan::diversity(r, index = "simpson"),
+                           as.numeric(ch))
+    }
+    sums / iterations
+  })
+  list(div = data.frame(sample = rownames(acc), as.data.frame(acc),
+                        row.names = NULL, check.names = FALSE),
+       depth = depth, excluded = excluded)
+}
+
+# Optional (alpha_diversity.rarefy_depth: integer or "min"; null = off):
+# equal-depth indices on the same species table as the unrarefied ones, written
+# to alpha_diversity_rarefied.csv, with the same tests and figures under
+# <alpha_diversity figures>/rarefied/, labelled "rarefied to N reads".
+run_alpha_rarefied <- function(counts_df, div, meta, cfg, ad_cfg, fig_dir, out_dir) {
+  depth_cfg <- ad_cfg$rarefy_depth
+  if (is.null(depth_cfg) || is.null(counts_df)) return(invisible(NULL))
+  if (!requireNamespace("vegan", quietly = TRUE)) return(invisible(NULL))
+  sid <- cfg$metadata$sample_id_col
+  mat <- counts_to_matrix(counts_df)
+  mat <- mat[intersect(rownames(mat), as.character(div$sample)), , drop = FALSE]
+  if (nrow(mat) < 2) {
+    pipeline_log(cfg, "Alpha diversity (rarefied): <2 samples in count matrix - skipped")
+    return(invisible(NULL))
+  }
+  iters <- ad_cfg$rarefy_iterations %||% 100L
+  rr <- alpha_rarefied_indices(mat, depth_cfg, iters, cluster_seed(cfg))
+  if (is.null(rr)) {
+    pipeline_log(cfg, sprintf(
+      "Alpha diversity (rarefied): invalid or unreachable rarefy_depth '%s' - skipped",
+      as.character(depth_cfg)))
+    return(invisible(NULL))
+  }
+  lab_sfx <- sprintf(" (rarefied to %d reads)", rr$depth)
+  pipeline_log(cfg, sprintf(
+    "Alpha diversity%s: %d iteration(s), %d/%d samples kept; below depth, left out: %s",
+    lab_sfx, as.integer(iters), nrow(rr$div), nrow(mat),
+    if (length(rr$excluded) == 0) "none" else paste(sort(rr$excluded), collapse = ", ")))
+  div_r <- dplyr::inner_join(rr$div, meta, by = c("sample" = sid))
+  if (nrow(div_r) < 2) return(invisible(NULL))
+  readr::write_csv(div_r, file.path(out_dir, "alpha_diversity_rarefied.csv"))
+  m_r <- c("richness", "shannon", "simpson", "chao1")
+  req <- ad_cfg$metrics
+  if (!is.null(req) && length(intersect(req, m_r)) > 0) m_r <- intersect(m_r, req)
+  alpha_stats_and_figures(div_r, m_r, setNames(m_r, m_r), cfg,
+                          file.path(fig_dir, "rarefied"), lab_sfx = lab_sfx)
+  invisible(div_r)
+}
+
 run_alpha_diversity <- function(cleaned, cfg) {
   pipeline_log(cfg, "Alpha diversity")
   fig_dir <- file.path(cfg$project_root, cfg$outputs$figures_dir, "alpha_diversity")
@@ -152,26 +379,28 @@ run_alpha_diversity <- function(cleaned, cfg) {
   group  <- cfg$metadata$group_cols[[1]]
 
   # ---- Count table for the vegan path, Chao1 and rarefaction --------------
-  # Optional (off by default): alpha_diversity.species_rank_only keeps Kraken2
-  # rank "S" rows only, so a read is not counted again at its genus / family /
-  # order clade rows; alpha_diversity.min_count_per_sample drops taxa with
-  # <= N reads in a sample (single-read Kraken2 calls inflate richness).
+  # Species rank by default (community_filter: taxa_filter.rank, default "S"),
+  # so a read is not counted again at its genus / family / order clade rows;
+  # then the shared count floor (community_floor: alpha_diversity.min_count_per_sample,
+  # else filters.min_count_per_sample, else 5; count >= N).
+  # alpha_diversity.species_rank_only is deprecated: true is the default now;
+  # false keeps all ranks for alpha diversity only (back-compat).
+  cfg_ad <- cfg
+  if (!is.null(ad_cfg$species_rank_only)) {
+    pipeline_log(cfg, sprintf(paste0(
+      "Alpha diversity: alpha_diversity.species_rank_only is deprecated (species rank is the default; ",
+      "use taxa_filter.rank: all to keep every rank) - honoured as %s"),
+      isTRUE(ad_cfg$species_rank_only)))
+    if (isFALSE(ad_cfg$species_rank_only)) {
+      cfg_ad$taxa_filter$rank <- "all"
+    } else if (is.null(community_ranks(cfg))) {
+      cfg_ad$taxa_filter$rank <- "S"
+    }
+  }
   counts_df <- cleaned$noncontaminants
   if (!is.null(counts_df)) {
-    if (isTRUE(ad_cfg$species_rank_only) && "tax_rank" %in% colnames(counts_df)) {
-      counts_df <- dplyr::filter(counts_df, .data$tax_rank == "S")
-    }
-    ad_min <- ad_cfg$min_count_per_sample
-    if (!is.null(ad_min)) {
-      counts_df <- dplyr::filter(counts_df, .data$count > ad_min)
-    }
-    counts_df <- community_filter(counts_df, cfg, "Alpha diversity")
-    if (isTRUE(ad_cfg$species_rank_only) || !is.null(ad_min)) {
-      pipeline_log(cfg, sprintf(
-        "Alpha diversity: species rank only = %s, count > %s (%d rows)",
-        isTRUE(ad_cfg$species_rank_only), ad_min %||% "none", nrow(counts_df)
-      ))
-    }
+    counts_df <- community_filter(counts_df, cfg_ad, "Alpha diversity")
+    counts_df <- community_floor(counts_df, cfg_ad, "alpha_diversity", "Alpha diversity")
   }
 
   # ---- Pick the data source ----------------------------------------------
@@ -254,148 +483,11 @@ run_alpha_diversity <- function(cleaned, cfg) {
 
   readr::write_csv(div, file.path(out_dir, "alpha_diversity.csv"))
 
-  # ---- Kruskal-Wallis + plots per metric ---------------------------------
-  group_levels <- sort(unique(as.character(div[[group]])))
-  pal          <- alpha_palette(group_levels, cfg)
-  show_bar     <- ad_cfg$bar_plot %||% TRUE
-  stats_lines  <- character()
+  alpha_stats_and_figures(div, metrics, pretty_labels, cfg, fig_dir)
 
-  # Pre-pass: run KW once per metric and collect raw p-values into one
-  # vector so we can family-adjust across all metrics (richness / Shannon
-  # / Simpson / Chao1 / ...) before annotating any plot. Without this the
-  # 9-metric grid effectively performs 9 uncorrected tests of the same
-  # "treatment shifted alpha diversity" claim. Method via
-  # cfg$stats$padjust_method (default BH; flip to BY for the
-  # arbitrary-dependence variant).
-  pad_method <- padjust_method(cfg)
-  kw_p_raw   <- setNames(rep(NA_real_, length(metrics)), metrics)
-  # Patient-aware mode (cfg$stats$random_effect_tests): same KW H statistic,
-  # p from a cluster-respecting permutation null (R/utils_cluster_perm.R).
-  use_cl <- cluster_tests_enabled(cfg)
-  kw_tag <- NULL
-  for (m in metrics) {
-    sub <- div[!is.na(div[[m]]), , drop = FALSE]
-    if (nrow(sub) < 2 || dplyr::n_distinct(sub[[group]]) < 2) next
-    kw <- tryCatch(
-      if (use_cl) {
-        cluster_kw(sub[[m]], sub[[group]], cluster_vector(cfg, sub$sample),
-                   nperm = cluster_nperm(cfg), seed = cluster_seed(cfg))
-      } else {
-        kruskal.test(reformulate(group, m), data = sub)
-      },
-      error = function(e) NULL
-    )
-    if (!is.null(kw)) kw_p_raw[[m]] <- kw$p.value
-    if (use_cl && !is.null(kw)) kw_tag <- cluster_tag(kw)
-  }
-  if (!is.null(kw_tag)) {
-    pipeline_log(cfg, sprintf("Alpha diversity: KW p-values via %s (%s)",
-                              kw_tag, cfg$metadata$random_effect))
-  }
-  kw_p_adj <- padjust_p(kw_p_raw, cfg)
-
-  # Short display labels: precomputed wf-metagenomics CSV ships
-  # "Shannon diversity index" / "Simpson diversity index" — long form
-  # collides with the shorter axis labels used by the GE-side violins
-  # ("Shannon"). Trim the redundant " diversity index" suffix for
-  # display only; the slug (e.g. shannon_diversity_index) and the
-  # manifest label remain unchanged.
-  display_label <- function(s) sub("\\s+diversity index$", "", s)
-
-  for (m in metrics) {
-    label <- pretty_labels[[m]] %||% m
-    label_disp <- display_label(label)
-    sub   <- div[!is.na(div[[m]]), , drop = FALSE]
-    if (nrow(sub) < 2 || dplyr::n_distinct(sub[[group]]) < 2) {
-      pipeline_log(cfg, sprintf("Alpha diversity: %s — not enough data for KW", label))
-      next
-    }
-    p_val     <- kw_p_raw[[m]]
-    p_val_adj <- kw_p_adj[[m]]
-    label_kw <- sprintf(
-      "%s = %s   |   p_adj (%s) = %s",
-      if (use_cl) "KW p (patient perm)" else "KW p",
-      if (is.na(p_val))     "NA" else format(p_val,     digits = 3),
-      pad_method,
-      if (is.na(p_val_adj)) "NA" else format(p_val_adj, digits = 3)
-    )
-    line <- sprintf(
-      "%s ~ %s: p_raw = %s, p_adj (%s) = %s",
-      label, group,
-      if (is.na(p_val))     "NA" else format(p_val,     digits = 4),
-      pad_method,
-      if (is.na(p_val_adj)) "NA" else format(p_val_adj, digits = 4)
-    )
-    stats_lines <- c(stats_lines, line)
-    pipeline_log(cfg, paste("Alpha diversity:", line))
-
-    # Boxplot + jittered dots (violin removed per the 2026-06-12 polish
-    # spec — the per-sample dots already communicate distribution shape
-    # without the extra visual weight of the violin envelope). KW
-    # annotation parked in the upper-right corner with a small inset.
-    p_violin <- ggplot2::ggplot(sub,
-        ggplot2::aes(x = .data[[group]], y = .data[[m]], fill = .data[[group]])) +
-      ggplot2::geom_boxplot(width = 0.55, outlier.shape = NA, alpha = 0.55) +
-      ggplot2::geom_jitter(width = 0.12, size = 1.7, alpha = 0.85) +
-      ggplot2::scale_fill_manual(values = pal) +
-      ggplot2::scale_y_continuous(expand = stats_headroom(1)) +
-      ggplot2::annotate("text", x = Inf, y = Inf, label = label_kw,
-                        hjust = 1.05, vjust = 1.4,
-                        size = 4.2, colour = "black") +
-      ggplot2::labs(x = pretty_var(group), y = pretty_var(label_disp), fill = pretty_var(group),
-                    title = paste(pretty_var(label_disp), "by", tolower(pretty_var(group)))) +
-      ggplot2::theme_classic() +
-      ggplot2::theme(legend.position = "top",
-                     plot.title = ggplot2::element_text(hjust = 0.5, face = "bold"),
-                     text       = ggplot2::element_text(size = 13))
-
-    save_panel_ggplot(file.path(fig_dir, paste0(m, "_violin.png")),
-                    p_violin, width = 7, height = 5, dpi = 300)
-
-    # Per-sample bar plot, faceted by group, with overall mean line +
-    # per-group mean line (PIPELINE_V2_GAPS A1). facet_wrap matches the
-    # group column on the geom_hline tibble so each panel gets its own
-    # group mean.
-    if (isTRUE(show_bar)) {
-      mean_val <- mean(sub[[m]], na.rm = TRUE)
-      group_means <- sub |>
-        dplyr::group_by(.data[[group]]) |>
-        dplyr::summarise(grp_mean = mean(.data[[m]], na.rm = TRUE),
-                         .groups = "drop")
-      p_bar <- ggplot2::ggplot(sub,
-          ggplot2::aes(x = sample, y = .data[[m]], fill = .data[[group]])) +
-        ggplot2::geom_bar(stat = "identity") +
-        ggplot2::geom_hline(yintercept = mean_val,
-                            linetype = "dashed", colour = "red") +
-        ggplot2::geom_hline(data = group_means,
-                            ggplot2::aes(yintercept = .data$grp_mean),
-                            linetype = "dashed", colour = "black",
-                            linewidth = 0.7) +
-        ggplot2::geom_text(
-          ggplot2::aes(label = round(.data[[m]], 2)),
-          vjust = -0.5, size = 3
-        ) +
-        ggplot2::scale_fill_manual(values = pal) +
-        ggplot2::labs(
-          title = sprintf("%s by %s (%s)", label_disp, group, label_kw),
-          x = "Sample", y = label_disp
-        ) +
-        ggplot2::theme_classic() +
-        ggplot2::theme(
-          legend.position = "none",
-          plot.title      = ggplot2::element_text(hjust = 0.5, face = "bold"),
-          axis.text.x     = ggplot2::element_text(angle = 45, hjust = 1),
-          text            = ggplot2::element_text(size = 13)
-        ) +
-        ggplot2::facet_wrap(stats::as.formula(paste("~", group)),
-                            scales = "free_x", nrow = 1)
-      bw <- max(8, 0.5 * nrow(sub) + 3)
-      save_panel_ggplot(file.path(fig_dir, paste0(m, "_bar.png")),
-                      p_bar, width = bw, height = 5, dpi = 300)
-    }
-  }
-
-  writeLines(stats_lines, file.path(fig_dir, "alpha_stats.txt"))
+  # ---- Optional rarefied (equal-depth) indices ----------------------------
+  run_alpha_rarefied(counts_df, div, meta, cfg, ad_cfg, fig_dir, out_dir)
+  pal <- alpha_palette(sort(unique(as.character(div[[group]]))), cfg)   # rarefaction curves below
 
   # ---- Rarefaction curves (PIPELINE_V2_GAPS C1) ---------------------------
   # vegan::rarecurve subsamples each sample down to step-spaced sizes and
