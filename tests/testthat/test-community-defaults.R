@@ -69,6 +69,17 @@ test_that("community_filter leaves a table without tax_rank unchanged and logs i
   expect_true(any(grepl("no tax_rank column", logged)))
 })
 
+test_that("a large unknown-rank row is dropped by default (and logged) and kept under all", {
+  reset_log()
+  d <- tibble::tibble(sample = "S1", name = c("a b", "NA"), tax_rank = c("S", NA),
+                      count = c(10, 1e6))
+  out <- community_filter(d, list(), "Alpha")
+  expect_equal(out$name, "a b")
+  expect_true(any(grepl("Alpha: rank filter S kept 1/2 rows; dropped 1 rows (1e+06 reads) with unknown rank", logged, fixed = TRUE)))
+  expect_equal(nrow(community_filter(d, list(taxa_filter = list(rank = "all")))), 2)
+  expect_equal(nrow(community_filter(d, list(taxa_filter = list(rank = c("S", "G"))))), 1)
+})
+
 test_that("ra_filter_species_rank is a no-op under taxa_filter.rank: all", {
   d <- tibble::tibble(sample = "S1", name = c("a b", "a"), tax_rank = c("S", "G"), count = 10)
   expect_equal(nrow(ra_filter_species_rank(d, list())), 1)

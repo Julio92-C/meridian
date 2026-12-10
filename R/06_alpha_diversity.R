@@ -412,6 +412,9 @@ run_alpha_diversity <- function(cleaned, cfg) {
         "Alpha diversity: using precomputed table (%d samples x %d metrics)",
         nrow(div_wide), ncol(div_wide) - 1
       ))
+      pipeline_log(cfg, paste0(
+        "Alpha diversity: WARNING - the precomputed indices are NOT species-rank filtered ",
+        "or count-floored; set alpha_diversity.source: computed to apply the v1.4.0 defaults"))
     } else if (source == "precomputed") {
       pipeline_log(cfg, "Alpha diversity: precomputed forced but unavailable — skipping")
       return(invisible(NULL))

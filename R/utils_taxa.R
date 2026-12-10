@@ -106,6 +106,31 @@ community_ranks <- function(cfg) {
   rk
 }
 
+# community_rank_filter(df, cfg, stage) — the rank step of community_filter().
+# Strict: keeps only rows whose Kraken2 rank is in community_ranks(cfg); rows of
+# unknown rank (NA / blank: taxids missing from the Kraken2 lookup, e.g. new NCBI
+# kingdom-level nodes) are dropped, because their cumulative clade counts would
+# otherwise form one large fake "NA" taxon. Logs rows and reads dropped for
+# unknown rank. No-op under `all`; no tax_rank column -> unfiltered (logged).
+community_rank_filter <- function(df, cfg, stage = "Taxa") {
+  ranks <- community_ranks(cfg)
+  if (is.null(ranks) || is.null(df) || nrow(df) == 0) return(df)
+  if (!"tax_rank" %in% colnames(df)) {
+    pipeline_log(cfg, sprintf("%s: no tax_rank column — rank filter not applied", stage))
+    return(df)
+  }
+  n0 <- nrow(df)
+  rk <- trimws(as.character(df$tax_rank))
+  unknown <- is.na(rk) | !nzchar(rk)
+  cnt <- if ("count" %in% colnames(df)) df$count else rep(0, n0)
+  u_reads <- sum(cnt[unknown], na.rm = TRUE)
+  df <- df[!unknown & rk %in% ranks, , drop = FALSE]
+  pipeline_log(cfg, sprintf(
+    "%s: rank filter %s kept %d/%d rows; dropped %d rows (%s reads) with unknown rank",
+    stage, paste(ranks, collapse = ","), nrow(df), n0, sum(unknown), format(u_reads)))
+  df
+}
+
 # community_filter(df, cfg, stage) — rank (and optional sample-depth) filters
 # for the taxa stages (R/04 taxonomy, shared fraction, R/05 relative abundance,
 # R/06 alpha, R/07 beta, R/08 taxa DA). Gene-based stages do not call it.
@@ -118,11 +143,9 @@ community_ranks <- function(cfg) {
 #                                subspecies rows (S1, S2) are not double-counted
 #                                against their species and two-word higher ranks
 #                                ("Candidatus Saccharibacteria") do not leak in.
-#                                With the default, rows of UNKNOWN rank (NA /
-#                                blank) are kept and the filter is skipped when
-#                                no row has a known rank (as ra_filter_species_rank);
-#                                an explicit list is strict. No tax_rank column:
-#                                nothing is filtered (logged).
+#                                Strict: rows of UNKNOWN rank (NA / blank) are
+#                                dropped and counted in the log. No tax_rank
+#                                column: nothing is filtered (logged).
 #   taxa_filter.min_sample_reads drop samples whose summed reads at that rank,
 #                                over taxa at or above the count floor
 #                                (filters.min_count_per_sample), fall below N.
@@ -132,26 +155,7 @@ community_filter <- function(df, cfg, stage = "Taxa") {
   if (is.null(df) || nrow(df) == 0) return(df)
   tf <- cfg$taxa_filter
 
-  ranks <- community_ranks(cfg)
-  if (!is.null(ranks)) {
-    if (!"tax_rank" %in% colnames(df)) {
-      pipeline_log(cfg, sprintf("%s: no tax_rank column — rank filter not applied", stage))
-    } else {
-      n0 <- nrow(df)
-      rk <- trimws(as.character(df$tax_rank))
-      unknown <- is.na(rk) | !nzchar(rk)
-      if (is.null(tf$rank) && all(unknown)) {
-        pipeline_log(cfg, sprintf(
-          "%s: tax_rank unknown for all rows — rank filter skipped", stage))
-      } else {
-        keep <- rk %in% ranks
-        if (is.null(tf$rank)) keep <- keep | unknown
-        df <- df[keep, , drop = FALSE]
-        pipeline_log(cfg, sprintf("%s: rank filter (%s) kept %d/%d rows",
-                                  stage, paste(ranks, collapse = ","), nrow(df), n0))
-      }
-    }
-  }
+  df <- community_rank_filter(df, cfg, stage)
 
   min_reads <- tf$min_sample_reads
   if (!is.null(min_reads) && min_reads > 0) {

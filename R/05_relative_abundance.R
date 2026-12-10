@@ -379,33 +379,12 @@ ra_render_stacked_bar <- function(df_in, facet_by, ra_cfg, cfg,
   invisible(df_pct)
 }
 
-# Species-rank filter. Drops rows whose kraken2 rank is KNOWN and not "S"
-# (S1/S2/... strains, genus/higher ranks) so strains don't double-count their
-# species. Rows with an unknown (NA/blank) rank are KEPT: a blank lvl_type
-# (e.g. a synthetic kraken2 lookup) or a taxid absent from kraken2 must not
-# make taxa vanish. If no row has a known rank, the filter is skipped entirely.
-# A no-op when `taxa_filter.rank: all` (community_filter() then keeps every rank).
+# Species-rank filter (strict; see community_rank_filter): keeps rank "S" only,
+# so strains (S1, S2, ...), higher ranks and rows of unknown rank (taxids missing
+# from the kraken2 lookup) do not enter the species table. A no-op when
+# `taxa_filter.rank: all`.
 ra_filter_species_rank <- function(raw_nc, cfg) {
-  if (is.null(community_ranks(cfg))) return(raw_nc)
-  if (!("tax_rank" %in% colnames(raw_nc))) {
-    pipeline_log(cfg,
-      "Relative abundance: no tax_rank column — strain rows not filtered")
-    return(raw_nc)
-  }
-  rk <- trimws(as.character(raw_nc$tax_rank))
-  unknown <- is.na(rk) | !nzchar(rk)
-  if (all(unknown)) {
-    pipeline_log(cfg,
-      "Relative abundance: tax_rank unknown for all rows — species-rank filter skipped")
-    return(raw_nc)
-  }
-  n_rows <- nrow(raw_nc)
-  out <- raw_nc[unknown | rk %in% "S", , drop = FALSE]
-  pipeline_log(cfg, sprintf(
-    "Relative abundance: %d/%d rows kept (kraken2 rank S; %d rows of unknown rank kept)",
-    nrow(out), n_rows, sum(unknown)
-  ))
-  out
+  community_rank_filter(raw_nc, cfg, "Relative abundance")
 }
 
 run_relative_abundance <- function(cleaned, cfg) {
