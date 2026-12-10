@@ -68,6 +68,35 @@ control_max_by_sample <- function(long, sets) {
   out
 }
 
+# Rows that are not taxa a reader wants in the profile: the tree root, the
+# human row, the "cellular organisms" super-node, the bare domain "Bacteria",
+# the Kraken2 unclassified row, and NCBI placeholder nodes. Matching is exact
+# (or anchored), never a substring, so a real taxon whose name merely contains
+# "Bacteria", "root" or "unclassified" is kept. Placeholder nodes are the
+# "unclassified <taxon>" nodes (e.g. "unclassified Bacteria") and
+# "<group> environmental samples" nodes.
+non_taxon_names <- c("root", "Homo sapiens", "cellular organisms", "Bacteria",
+                     "unclassified", "environmental samples")
+is_non_taxon <- function(name) {
+  name %in% non_taxon_names |
+    grepl("^unclassified ", name) |
+    grepl(" environmental samples$", name)
+}
+
+# Drop the rows is_non_taxon() flags and log the removed names with their
+# row counts, so nothing disappears silently.
+drop_non_taxa <- function(df, cfg, what) {
+  bad <- is_non_taxon(df$name)
+  if (any(bad)) {
+    tab <- sort(table(df$name[bad]), decreasing = TRUE)
+    pipeline_log(cfg, sprintf(
+      "Name filter (%s): removed %d row(s): %s", what, sum(bad),
+      paste(sprintf("%s x%d", names(tab), as.integer(tab)), collapse = "; ")
+    ))
+  }
+  df[!bad, , drop = FALSE]
+}
+
 clean_data <- function(inputs, cfg) {
   pipeline_log(cfg, "Cleaning + decontaminating")
 
@@ -137,17 +166,27 @@ clean_data <- function(inputs, cfg) {
   keep_cols <- keep_cols[keep_cols <= ncol(rcf)]
   rcf <- rcf[, keep_cols]
   names(rcf)[names(rcf) == "Samples"] <- "taxid"
-  colnames(rcf) <- sapply(colnames(rcf), function(n) {
-    n <- gsub(".*?/", "", n)
-    gsub("\\..*", "", n)
-  })
+  # Sample names are kept whole, dots included ("S1.2" stays "S1.2"): strip
+  # only the path prefix ("<dir>/<sample>") and a readr-style "...N"
+  # de-duplication suffix. The three cnt/una/sco columns per sample share one
+  # header and only the first is kept above, so no ".N" suffix is left to cut.
+  new_names <- sub("^.*/", "", colnames(rcf))
+  new_names <- sub("\\.\\.\\.[0-9]+$", "", new_names)
+  dup_names <- unique(new_names[duplicated(new_names)])
+  if (length(dup_names) > 0) {
+    stop(sprintf(
+      "Re-centrifuge columns map to the same sample name after stripping the path prefix: %s",
+      paste(dup_names, collapse = ", ")
+    ))
+  }
+  colnames(rcf) <- new_names
 
   # --- Apply taxid fixes (replaces noncontaminants_list[NN, 4] <- "...") ---
   rcf$taxid        <- as.character(rcf$taxid)
   taxid_name$taxid <- as.character(taxid_name$taxid)
   rcf_named <- dplyr::left_join(rcf, taxid_name, by = "taxid")
   if (!is.null(inputs$taxid_fixes)) {
-    fix_lookup <- setNames(inputs$taxid_fixes$name, inputs$taxid_fixes$taxid)
+    fix_lookup <- setNames(inputs$taxid_fixes$name, as.character(inputs$taxid_fixes$taxid))
     rcf_named$name <- dplyr::coalesce(fix_lookup[rcf_named$taxid], rcf_named$name)
   }
   taxid_ancestry$taxid <- as.character(taxid_ancestry$taxid)
@@ -156,11 +195,11 @@ clean_data <- function(inputs, cfg) {
   # --- Split contaminant vs non-contaminant counts -------------------------
   # Negative controls are optional. Three cases:
   #   1. controls declared and all present in rcf  -> validate, then subtract
-  #   2. controls declared but ALL absent from rcf -> assume upstream
-  #      subtraction (e.g. a project-specific combine script that strips
-  #      control columns after per-batch filtering); keep `controls`
-  #      populated downstream so R/06 / R/14 still know which metadata
-  #      rows are controls, but skip this stage's filter.
+  #   2. controls declared but ALL absent from rcf -> hard error, unless
+  #      metadata.controls_upstream_subtracted is true (e.g. a project-specific
+  #      combine script strips control columns after per-batch filtering);
+  #      then keep `controls` populated downstream so R/06 / R/14 still know
+  #      which metadata rows are controls, but skip this stage's filter.
   #   3. partial mismatch                          -> hard error (typo)
   declared <- cfg$metadata$controls
   if (is.null(declared)) declared <- character(0)
@@ -168,9 +207,19 @@ clean_data <- function(inputs, cfg) {
   missing_ctrls <- setdiff(declared, colnames(rcf_named))
 
   upstream_subtracted <- length(declared) > 0 && length(ctrl_present) == 0
+  if (upstream_subtracted && !isTRUE(cfg$metadata$controls_upstream_subtracted)) {
+    stop(sprintf(paste0(
+      "metadata.controls (%s) are all absent from the Re-centrifuge columns, so no ",
+      "control baseline can be subtracted. Check the control names (Re-centrifuge ",
+      "sample columns, after the path prefix is stripped, start with: %s), or set ",
+      "metadata.controls_upstream_subtracted: true if the controls were subtracted upstream."),
+      paste(declared, collapse = ", "),
+      paste(utils::head(setdiff(colnames(rcf_named), c("taxid", "name")), 8), collapse = ", ")
+    ))
+  }
   if (upstream_subtracted) {
     pipeline_log(cfg, sprintf(
-      "Declared controls (%s) absent from Re-centrifuge columns — assuming upstream subtraction; R/02 baseline filter skipped",
+      "Declared controls (%s) absent from Re-centrifuge columns — metadata.controls_upstream_subtracted is true; R/02 baseline filter skipped",
       paste(declared, collapse = ", ")
     ))
     controls <- character(0)
@@ -217,10 +266,7 @@ clean_data <- function(inputs, cfg) {
 
   noncontaminants <- pivoted |>
     dplyr::filter(count > control_max) |>
-    dplyr::filter(!grepl(
-      "root|Homo sapiens|cellular organisms|unclassified|Bacteria|environmental samples",
-      name
-    ))
+    drop_non_taxa(cfg, "Re-centrifuge")
 
   # --- Optional: microbial taxa only ---------------------------------------
   # filters.microbial_only drops plant (Embryophyta), animal (Metazoa, incl.
@@ -252,9 +298,21 @@ clean_data <- function(inputs, cfg) {
                                     by = c("taxid", "sample"))
 
   # Drop duplicate hits (same contig, same coordinates) — mirrors the
-  # `distinct(sequence, START, END, .keep_all = T)` step in normData.R.
-  abri_kraken2 <- dplyr::distinct(abri_kraken2, sequence, START, END,
+  # `distinct(sequence, START, END, .keep_all = T)` step in normData.R, but
+  # keyed per sample (contig names such as NODE_1 recur across samples) and per
+  # DATABASE (two databases may legitimately hit the same coordinates). GENE is
+  # left out of the key: one locus reported twice within a database (tied
+  # gene names) is one hit and must not be counted twice.
+  dedup_key <- intersect(c("sample", "sequence", "START", "END", "DATABASE"),
+                         colnames(abri_kraken2))
+  n_before <- nrow(abri_kraken2)
+  abri_kraken2 <- dplyr::distinct(abri_kraken2, dplyr::across(dplyr::all_of(dedup_key)),
                                   .keep_all = TRUE)
+  if (nrow(abri_kraken2) < n_before) {
+    pipeline_log(cfg, sprintf(
+      "Dropped %d duplicate Abricate hit(s) (same sample, contig, coordinates and database)",
+      n_before - nrow(abri_kraken2)))
+  }
 
   # --- Optional: Bracken merge + metadata join ----------------------------
   # Produces the abri_kraken2Bracken_merged table consumed by R/03 and other
@@ -281,10 +339,7 @@ clean_data <- function(inputs, cfg) {
         sampleCount = as.numeric(sampleCount),
         taxid       = as.character(taxid)
       ) |>
-      dplyr::filter(!grepl(
-        "root|Homo sapiens|cellular organisms|unclassified|Bacteria|environmental samples",
-        name
-      ))
+      drop_non_taxa(cfg, "Bracken")
 
     rename_map <- c(TotalBCount = "tot_all", PercB = "#perc")
     rename_map <- rename_map[rename_map %in% colnames(bracken_long)]
@@ -298,8 +353,18 @@ clean_data <- function(inputs, cfg) {
     bracken_long <- bracken_long[, keep, drop = FALSE]
 
     abri_kraken2$taxid <- as.character(abri_kraken2$taxid)
-    merged <- dplyr::inner_join(abri_kraken2, bracken_long,
-                                by = c("sample", "taxid", "name"))
+    # Join on (sample, taxid) only: taxid_fixes overwrite `name` on the
+    # Re-centrifuge side, so a name key would drop every fixed taxon. The name
+    # comes from abri_kraken2 (the fixed side); Bracken's own name is dropped.
+    bracken_join <- bracken_long[, setdiff(colnames(bracken_long), "name"), drop = FALSE] |>
+      dplyr::distinct(sample, taxid, .keep_all = TRUE)
+    n_unmatched <- nrow(dplyr::anti_join(abri_kraken2, bracken_join,
+                                         by = c("sample", "taxid")))
+    merged <- dplyr::inner_join(abri_kraken2, bracken_join,
+                                by = c("sample", "taxid"))
+    pipeline_log(cfg, sprintf(
+      "Bracken merge: kept %d of %d Abricate-taxon rows; %d dropped (no Bracken row for that sample and taxid)",
+      nrow(merged), nrow(abri_kraken2), n_unmatched))
 
     # Attach metadata columns declared in cfg (fixed_effects, random_effect).
     meta_attach <- unique(c(cfg$metadata$fixed_effects,
