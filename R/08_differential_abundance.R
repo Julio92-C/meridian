@@ -292,7 +292,24 @@ da_run_glm <- function(level, mat, meta_use, sid, design_str,
 }
 
 # One ALDEx2 pair call with the args common to overall+pairwise.
-da_aldex_call <- function(mat, conds, test, mc, denom) {
+# `paired = TRUE` (t-test only): the columns of `mat` must be ordered group 1
+# (n columns), then group 2 (the same n subjects in the same order). ALDEx2's
+# aldex() wrapper hard-codes paired.test = FALSE in its aldex.ttest() call
+# (ALDEx2 1.42: its paired.test argument only reaches aldex.effect()), so the
+# paired path runs aldex.clr / aldex.ttest / aldex.effect itself and returns
+# the same columns aldex() would.
+da_aldex_call <- function(mat, conds, test, mc, denom, paired = FALSE) {
+  if (isTRUE(paired)) {
+    stopifnot(test == "t")
+    clr <- ALDEx2::aldex.clr(reads = mat, conds = conds, mc.samples = mc,
+                             denom = denom, verbose = FALSE, useMC = FALSE,
+                             gamma = NULL)
+    tt  <- ALDEx2::aldex.ttest(clr, paired.test = TRUE, hist.plot = FALSE,
+                               verbose = FALSE)
+    eff <- ALDEx2::aldex.effect(clr, include.sample.summary = FALSE,
+                                verbose = FALSE, paired.test = TRUE, CI = FALSE)
+    return(data.frame(eff, tt, check.names = FALSE))
+  }
   ALDEx2::aldex(
     reads = mat, conditions = conds,
     mc.samples = mc, test = test,
@@ -301,6 +318,31 @@ da_aldex_call <- function(mat, conds, test, mc, denom) {
     paired.test = FALSE, denom = denom,
     iterate = FALSE, gamma = NULL
   )
+}
+
+# Paired mode: order the pooled units so position i of group 1 and of group 2
+# is the same cluster (cluster_pair_order), drop clusters lacking one of the
+# two groups (logged), and return the reordered matrix / pooled metadata /
+# long table. Errors (naming differential_abundance.paired) otherwise.
+da_pair_units <- function(level, mat, meta_use, df, sid, group, cluster_name,
+                          cfg, design = "within") {
+  if (!identical(design, "within")) {
+    stop(sprintf(paste0(
+      "DA[%s] differential_abundance.paired needs a within-cluster design ",
+      "(the group must vary within metadata.random_effect '%s'); ",
+      "this design is '%s'. Set differential_abundance.paired to false."),
+      level, cluster_name, design))
+  }
+  po <- cluster_pair_order(meta_use, sid, group, cluster_name)
+  if (length(po$dropped_clusters) > 0) {
+    pipeline_log(cfg, sprintf(
+      "DA[%s] paired: dropped %d cluster(s) lacking '%s' or '%s' (%d complete pairs kept)",
+      level, length(po$dropped_clusters), po$levels[1], po$levels[2], po$n_pairs))
+  }
+  mat <- mat[, po$order, drop = FALSE]
+  list(mat = mat, df = df[df$sample %in% po$order, , drop = FALSE],
+       meta = meta_use[match(po$order, as.character(meta_use[[sid]])), , drop = FALSE],
+       n_pairs = po$n_pairs)
 }
 
 # Per-comparison raw-count stats — mean ± SE per group as both a combined
@@ -348,7 +390,7 @@ da_raw_count_stats <- function(df, meta, sid, group, feature_col) {
 da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
                          mc, denom, min_prev, effect_thresh, overlap_thresh,
                          top_n_plots, make_plots, da_cfg,
-                         design_str = NULL, alpha = 0.05) {
+                         design_str = NULL, alpha = 0.05, paired = FALSE) {
   feature_col <- if (level == "taxa") "taxon" else "GENE"
   ds_dir  <- file.path(cfg$project_root, cfg$outputs$datasets_dir, "aldex2", level)
   fig_dir <- file.path(cfg$project_root, cfg$outputs$figures_dir,
@@ -393,7 +435,13 @@ da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
   # and the heatmap then refer to pooled units (e.g. "ID-0000|Exhale").
   if (cluster_tests_enabled(cfg)) {
     re   <- cfg$metadata$random_effect
-    pool <- cluster_pool_counts(mat, meta_use, sid, group, re)
+    # Variables of a glm design: carried into the pooled metadata (they must
+    # be constant within a pooled unit; cluster_pool_counts stops otherwise).
+    dv <- if (!is.null(design_str) && nzchar(design_str)) {
+      tryCatch(all.vars(stats::as.formula(design_str)), error = function(e) character(0))
+    } else character(0)
+    pool <- cluster_pool_counts(mat, meta_use, sid, group, re,
+                                design_vars = setdiff(dv, c(sid, group, re)))
     df$sample <- unname(pool$unit_of[as.character(df$sample)])
     df   <- df[!is.na(df$sample), , drop = FALSE]
     mat  <- pool$mat
@@ -411,6 +459,23 @@ da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
       pipeline_log(cfg, sprintf(
         "DA[%s]: only %d pooled units / %d features — skipping", level, ncol(mat), nrow(mat)))
       return(invisible(NULL))
+    }
+    # Paired test: order the units by cluster (group 1 block, then group 2
+    # block in the same cluster order) and drop clusters lacking a group.
+    if (isTRUE(paired)) {
+      pu   <- da_pair_units(level, mat, meta_use, df, sid, group, re, cfg,
+                            design = pool$design)
+      mat  <- pu$mat[rowSums(pu$mat > 0) >= min(min_prev, ncol(pu$mat)), , drop = FALSE]
+      df   <- pu$df
+      meta_use <- pu$meta
+      samples  <- colnames(mat)
+      conds    <- as.character(meta_use[[group]])
+      if (nrow(mat) < 2) {
+        pipeline_log(cfg, sprintf(
+          "DA[%s] paired: only %d features after dropping incomplete clusters — skipping",
+          level, nrow(mat)))
+        return(invisible(NULL))
+      }
     }
   }
   group_levels <- sort(unique(conds))
@@ -498,8 +563,15 @@ da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
                                 level, cn))
       next
     }
+    pipeline_log(cfg, if (isTRUE(paired)) {
+      sprintf("DA[%s] %s: paired Wilcoxon/t over %d patients", level, cn, pair_sizes[1])
+    } else {
+      sprintf("DA[%s] %s: unpaired Wilcoxon/Welch (%s)", level, cn,
+              paste(sprintf("%s=%d", pr, pair_sizes), collapse = ", "))
+    })
     res <- tryCatch(
-      da_aldex_call(sub, conds[keep], test = "t", mc = mc, denom = denom),
+      da_aldex_call(sub, conds[keep], test = "t", mc = mc, denom = denom,
+                    paired = paired),
       error = function(e) { pipeline_log(cfg, sprintf("DA[%s] %s failed: %s",
                                                       level, cn, conditionMessage(e))); NULL }
     )
@@ -511,7 +583,9 @@ da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
     # reach alpha, drop the wi.* columns so candidates, the dot plot and the
     # TSVs fall back to Welch (we.*) for this pair.
     min_wi   <- da_cfg$min_wilcox_group %||% 3
-    exact_lo <- 2 / choose(sum(pair_sizes), min(pair_sizes))
+    # Paired: the signed-rank minimum two-sided p is 2 / 2^n (n pairs).
+    exact_lo <- if (isTRUE(paired)) 2 / 2^pair_sizes[1] else
+                2 / choose(sum(pair_sizes), min(pair_sizes))
     if (min(pair_sizes) < min_wi || exact_lo >= alpha) {
       res <- res[, setdiff(colnames(res), c("wi.ep", "wi.eBH")), drop = FALSE]
       pipeline_log(cfg, sprintf(
@@ -1111,6 +1185,15 @@ run_aldex <- function(cleaned, cfg) {
   seed           <- da_cfg$seed              %||% 12345
   design_str     <- da_cfg$design                                # NULL = KW+pairwise mode
   alpha          <- da_cfg$alpha %||% cfg$stats$alpha %||% 0.05
+  paired         <- isTRUE(da_cfg$paired)                        # default: unpaired
+  if (paired && !cluster_tests_enabled(cfg)) {
+    stop("differential_abundance.paired: true needs patient-aware mode ",
+         "(stats.random_effect_tests: true and metadata.random_effect set)")
+  }
+  if (paired && !is.null(design_str) && nzchar(design_str)) {
+    stop("differential_abundance.paired: true cannot be combined with a glm ",
+         "'design:' (paired tests are for the two-group comparison)")
+  }
   set.seed(seed)
 
   meta <- readr::read_csv(
@@ -1132,7 +1215,8 @@ run_aldex <- function(cleaned, cfg) {
     da_run_level("taxa", picked, cleaned, cfg, meta, sid, group,
                  mc, denom, min_prev, effect_thresh, overlap_thresh,
                  top_n_plots, make_plots, da_cfg,
-                 design_str = design_str, alpha = alpha)
+                 design_str = design_str, alpha = alpha,
+                 paired = paired)
   }
   if ("gene" %in% levels) {
     picked <- da_gene_matrix(cleaned, cfg)
@@ -1143,7 +1227,8 @@ run_aldex <- function(cleaned, cfg) {
       da_run_level("gene", picked, cleaned, cfg, meta, sid, group,
                    mc, denom, min_prev, effect_thresh, overlap_thresh,
                    top_n_plots, make_plots, da_cfg,
-                   design_str = design_str, alpha = alpha)
+                   design_str = design_str, alpha = alpha,
+                 paired = paired)
     }
   }
   invisible(NULL)

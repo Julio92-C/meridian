@@ -172,6 +172,24 @@ stats:
   # cluster_permutations: 9999      # defaults to permanova_permutations
 
 # --------------------------------------------------------------------------- #
+# Differential abundance (R/08, ALDEx2). Every key is optional.               #
+# --------------------------------------------------------------------------- #
+# differential_abundance:
+#   paired: false             # false (default) = unpaired Welch/Wilcoxon, as before.
+#                             # true = ALDEx2 paired t / signed-rank test on patient pairs.
+#                             # Only for a within-cluster design: needs stats.random_effect_tests
+#                             # true, metadata.random_effect set, a group that varies within
+#                             # patients, and exactly 2 groups (more groups, a between design
+#                             # or a glm `design:` stop with an error naming this key). Units
+#                             # are ordered by patient; patients lacking one of the two groups
+#                             # are dropped (logged); < 3 complete pairs is an error. The
+#                             # violin brackets keep the patient-permutation test either way.
+#   # design: "~ group + age"   # optional aldex.glm formula (replaces the pairwise path). In
+#                             # patient-aware mode every extra variable (here `age`) is carried
+#                             # into the pooled metadata and must be constant within a patient
+#                             # (patient x group unit); otherwise the run stops naming it.
+
+# --------------------------------------------------------------------------- #
 # Relative-abundance figures (R/05). Every key is optional; the values shown   #
 # are the defaults. Override per project in projects/<slug>/config.yaml.       #
 # --------------------------------------------------------------------------- #
