@@ -521,10 +521,13 @@ ge_plot_abundance_violin <- function(df, group, pal_group, file,
     pipeline_log(cfg, sprintf("%s log(%s+1) ~ %s %s = %.4g",
                               log_label, value_col, group, kw_name(kw), kw$p.value))
   }
+  # fill is mapped on the boxplot only: the significance-bracket layer below
+  # (stat_pvalue_manual) uses its own data without the group column and would
+  # otherwise inherit `fill` and fail ("Column <group> not found").
   p <- ggplot2::ggplot(v,
-        ggplot2::aes(x = .data[[group]], y = .data$log_val,
-                     fill = .data[[group]])) +
-    ggplot2::geom_boxplot(width = 0.55, outlier.shape = NA, alpha = 0.55) +
+        ggplot2::aes(x = .data[[group]], y = .data$log_val)) +
+    ggplot2::geom_boxplot(ggplot2::aes(fill = .data[[group]]),
+                          width = 0.55, outlier.shape = NA, alpha = 0.55) +
     ggplot2::geom_jitter(width = 0.12, size = 0.6, alpha = 0.3) +
     ggplot2::scale_y_continuous(expand = stats_headroom(if (is.null(kw)) 0 else 1)) +
     ggplot2::scale_fill_manual(values = pal_group) +

@@ -1231,6 +1231,15 @@ run_network <- function(cleaned, cfg) {
     )
     for (src in cat_sources) {
       f <- file.path(ds_root, src$path)
+      # Only this run's output: a file left by an earlier run of a stage that
+      # is disabled or failed now must not enter the Mantel comparison (#6).
+      if (exists("stage_ran", mode = "function") && !stage_ran(cfg, tolower(src$label))) {
+        pipeline_log(cfg, sprintf(
+          "Mantel %s: the %s stage did not run in this run — domain skipped",
+          src$label, tolower(src$label)
+        ))
+        next
+      }
       if (!file.exists(f)) {
         pipeline_log(cfg, sprintf(
           "Mantel %s: %s not found — domain skipped (run R/09-11 first)",

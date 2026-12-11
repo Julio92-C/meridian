@@ -1021,10 +1021,13 @@ da_feature_panel <- function(feat, mat, meta_use, sid, group, feature_col,
   } else list()
 
   viol_title <- if (is.null(title_suffix)) feat else sprintf("%s — %s", feat, title_suffix)
+  # fill is mapped per layer, not plot-wide: the cluster-permutation bracket
+  # layer (stat_pvalue_manual) uses its own data without .group and would
+  # otherwise inherit `fill` and fail.
   violp <- ggplot2::ggplot(cls,
-        ggplot2::aes(x = .group, y = log_count, fill = .group)) +
-    ggplot2::geom_violin(trim = FALSE, scale = "width") +
-    ggplot2::geom_boxplot(width = 0.12, outlier.shape = NA,
+        ggplot2::aes(x = .group, y = log_count)) +
+    ggplot2::geom_violin(ggplot2::aes(fill = .group), trim = FALSE, scale = "width") +
+    ggplot2::geom_boxplot(ggplot2::aes(fill = .group), width = 0.12, outlier.shape = NA,
                           position = ggplot2::position_dodge(0.9)) +
     ggplot2::scale_fill_manual(values = pal) +
     ggplot2::labs(x = pretty_var(group), y = "log10(count + 1)", title = viol_title) +

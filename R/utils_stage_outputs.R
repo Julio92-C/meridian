@@ -130,6 +130,15 @@ render_report <- function(cfg, cfg_path, repo_root, quarto = Sys.which("quarto")
   Sys.setenv(MERIDIAN_REPO_ROOT = normalizePath(repo_root, winslash = "/"))
   on.exit(if (is.na(old)) Sys.unsetenv("MERIDIAN_REPO_ROOT") else
             Sys.setenv(MERIDIAN_REPO_ROOT = old), add = TRUE)
+  # Quarto runs in the temp copy, so a relative project_root (e.g. the
+  # repo-relative "tests/fixtures/chicken_batch1") would no longer resolve:
+  # hand the report this run's absolute project root via the override that
+  # load_config() already honours.
+  old_root <- Sys.getenv("MERIDIAN_PROJECT_ROOT", unset = NA_character_)
+  Sys.setenv(MERIDIAN_PROJECT_ROOT = normalizePath(cfg$project_root, winslash = "/",
+                                                   mustWork = TRUE))
+  on.exit(if (is.na(old_root)) Sys.unsetenv("MERIDIAN_PROJECT_ROOT") else
+            Sys.setenv(MERIDIAN_PROJECT_ROOT = old_root), add = TRUE)
 
   # Render in place (inside the temp copy) — passing --output-dir / --output on
   # Windows breaks Quarto's lookup of its own report_files/ support dir during
