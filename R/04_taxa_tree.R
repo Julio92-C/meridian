@@ -33,7 +33,7 @@ run_taxa_tree <- function(cleaned, cfg) {
   groups <- inp$groups; pal <- group_palette(groups, cfg)
   tl <- sf_tree_layout(t, ranks, n_rings = length(groups))
   lay <- tl$layout; leaf <- tl$leaf; t <- tl$table
-  cats <- unique(leaf$category); cc <- sf_category_colours(cats, pal); names(cc) <- sf_category_label(cats, groups)
+  cats <- unique(leaf$category); cc <- sf_category_colours(cats, pal, sf_category_keys(leaf, cats)); names(cc) <- sf_category_label(cats, groups)
   leaf$cat <- sf_category_label(leaf$category, groups)
   leaf$ws  <- leaf$name %in% ws
   rings <- dplyr::bind_rows(lapply(seq_along(groups), function(i) {
@@ -49,7 +49,7 @@ run_taxa_tree <- function(cleaned, cfg) {
                         shape = 15, size = 2.2, show.legend = FALSE) +
     ggplot2::scale_alpha(range = c(0.05, 1), limits = c(0, 1)) +
     ggplot2::scale_colour_manual(values = pal) +
-    ggplot2::geom_point(data = leaf, ggplot2::aes(.data$x, .data$y, fill = .data$cat, size = .data$abund_all),
+    ggplot2::geom_point(data = leaf, ggplot2::aes(.data$x, .data$y, fill = .data$cat, size = .data$all_abund),
                         shape = 21, colour = "grey20", stroke = 0.3) +
     # Widespread shared species: fixed-size red ring (visible however small the
     # tip) and a red bold label, as in the prevalence-abundance figure.
@@ -78,7 +78,7 @@ run_taxa_tree <- function(cleaned, cfg) {
   ds_dir  <- file.path(cfg$project_root, cfg$outputs$datasets_dir, "taxa_tree")
   dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE); dir.create(ds_dir, recursive = TRUE, showWarnings = FALSE)
   sf_save(p, file.path(fig_dir, "taxa_tree.png"), width = 9, height = 9.6, dpi = 300)
-  readr::write_csv(t[c("name", ranks, "category", "tier", "abund_all", paste0("prev_", groups), "carrier")],
+  readr::write_csv(t[c("name", ranks, "category", "tier", "all_abund", paste0("prev_", groups), "carrier")],
                    file.path(ds_dir, "taxa_tree_nodes.csv"))
   pipeline_log(cfg, sprintf("Taxa tree: %d species (%d widespread shared), %d phyla", nrow(t), length(ws), length(phy_names)))
   invisible(t)

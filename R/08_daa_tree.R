@@ -18,6 +18,11 @@ run_daa_tree <- function(cleaned, cfg) {
   da_dir <- file.path(cfg$project_root, cfg$outputs$datasets_dir, "aldex2", "taxa")
   files <- list.files(da_dir, pattern = "_vs_.*[.]tsv$", full.names = TRUE)
   files <- files[!grepl("^(merged|candidates)", basename(files))]
+  # R/08 lists the pair tables it wrote in file_index.csv (unique slugs per pair);
+  # when present it is the list of current tables.
+  da_index <- file_index_read(da_dir)
+  if (!is.null(da_index) && any(da_index$kind == "pair"))
+    files <- files[basename(files) %in% da_index$file[da_index$kind == "pair"]]
   if (length(files) == 0) { pipeline_log(cfg, "DAA tree: no ALDEx2 taxa tables — skipped"); return(invisible(NULL)) }
   lin <- daa_tree_lineage(cleaned, cfg)
   if (is.null(lin)) { pipeline_log(cfg, "DAA tree: lineage columns missing — skipped"); return(invisible(NULL)) }

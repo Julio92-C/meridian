@@ -43,6 +43,8 @@ load_inputs <- function(cfg) {
     file.path(cfg$project_root, cfg$metadata$file),
     show_col_types = FALSE
   )
+  # Group levels may be any text (see R/utils_names.R); only blanks are rejected.
+  validate_group_levels(metadata, cfg)
 
   taxid_fixes <- NULL
   if (!is.null(cfg$taxid_fixes_file)) {

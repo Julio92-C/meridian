@@ -6,8 +6,13 @@
 #   n_g      samples of group g where the species is detected
 #   prev_g   n_g / samples in g
 #   abund_g  mean relative abundance (%) over all samples of g
-#   pattern  groups with n_g > 0, joined by "+"
-#   category "unique:<g>", "shared:<g1+g2..>" (subset, G > 2) or "shared:all"
+#   pattern  groups with n_g > 0, joined by " + " (display text only)
+#   pattern_key  the same membership as a 0/1 string over the groups, in order
+#            ("101"); code reads membership from this, never from `pattern`
+#   category "unique:<g>", "shared:<g1 + g2..>" (subset, G > 2) or "shared:all"
+#            (display text; a group may be named anything, including "+")
+#   Summary columns are groups_present, all_prev, all_abund. Per-group columns
+#   all start with n_ / prev_ / abund_, so no group name can collide with them.
 #   tier     shared species only, over the groups of its pattern:
 #            widespread  n_g >= min_samples and prev_g >= min_prev in every group
 #            recurrent   not widespread, n_g >= 2 in every group
@@ -70,14 +75,15 @@ sf_species_table <- function(long, group_n, min_samples = 3, min_prev = 0.10) {
   nmat <- as.matrix(out[paste0("n_", groups)])
   pmat <- as.matrix(out[paste0("prev_", groups)])
   present <- nmat > 0
-  out$n_groups <- rowSums(present)
-  out$pattern  <- apply(present, 1, function(p) paste(groups[p], collapse = "+"))
-  out$category <- ifelse(out$n_groups == 1, paste0("unique:", out$pattern),
-                  ifelse(out$n_groups == length(groups), "shared:all", paste0("shared:", out$pattern)))
+  out$groups_present <- rowSums(present)
+  out$pattern     <- apply(present, 1, function(p) paste(groups[p], collapse = " + "))
+  out$pattern_key <- apply(present, 1, function(p) paste(as.integer(p), collapse = ""))
+  out$category <- ifelse(out$groups_present == 1, paste0("unique:", out$pattern),
+                  ifelse(out$groups_present == length(groups), "shared:all", paste0("shared:", out$pattern)))
   out$tier <- vapply(seq_len(nrow(out)), function(i)
     sf_tier(nmat[i, ], pmat[i, ], min_samples, min_prev), character(1))
-  out$prev_all   <- rowSums(nmat) / sum(group_n)
-  out$abund_all  <- as.numeric(as.matrix(out[paste0("abund_", groups)]) %*% group_n) / sum(group_n)
+  out$all_prev   <- rowSums(nmat) / sum(group_n)
+  out$all_abund  <- as.numeric(as.matrix(out[paste0("abund_", groups)]) %*% group_n) / sum(group_n)
   out$min_prev_present <- apply(ifelse(present, pmat, NA), 1, min, na.rm = TRUE)
   lin <- intersect(c("phylum", "class", "order", "family", "genus"), colnames(long))
   if (length(lin) > 0) {
@@ -86,6 +92,9 @@ sf_species_table <- function(long, group_n, min_samples = 3, min_prev = 0.10) {
   }
   out
 }
+
+# Members of a pattern_key ("101") as a logical vector over the groups.
+sf_key_members <- function(key) strsplit(key, "", fixed = TRUE)[[1]] == "1"
 
 # Pairwise view: for every pair of groups, the species present in both,
 # tiered on those two groups only.
@@ -157,19 +166,26 @@ sf_bin_variable <- function(x, bins = 3) {
 # Species x node presence and node-pair edges for one linkage variable.
 # `long`: sample, name, group (floored); `levels`: named character vector
 # sample -> variable level (NA allowed); `species`: species to link (the
-# widespread shared species). Nodes are "<group> · <level>".
+# widespread shared species). A node is one (group, level) pair, keyed by the
+# integer codes "<group index>:<level index>" (`node`, edges `from_id`/`to_id`);
+# its display text "<group> · <level>" is `label` (edges `from`/`to`) and is
+# never parsed back, so a group or level may contain " · " or anything else.
 sf_linkage <- function(long, levels, species, group_of, min_shared = 1,
                        scope = "between", keep_na = FALSE) {
   smp <- names(levels)
   lv <- levels
   if (!keep_na) smp <- smp[!is.na(lv[smp])]
   lv[is.na(lv)] <- "NA"
-  node_of <- stats::setNames(paste(group_of[smp], lv[smp], sep = " · "), smp)
+  gcode <- match(group_of[smp], sort(unique(group_of)))
+  lcode <- match(lv[smp], sort(unique(lv[smp])))
+  node_of  <- stats::setNames(paste0(gcode, ":", lcode), smp)
+  label_of <- stats::setNames(paste(group_of[smp], lv[smp], sep = " · "), smp)
   d <- long[long$sample %in% smp & long$name %in% species, c("sample", "name"), drop = FALSE]
   d$node <- node_of[d$sample]
   nodes <- tibble::tibble(node = unique(node_of)) |>
     dplyr::mutate(group = group_of[match(.data$node, node_of)],
                   level = lv[names(node_of)[match(.data$node, node_of)]],
+                  label = label_of[match(.data$node, node_of)],
                   n_samples = as.integer(table(node_of)[.data$node]))
   pres <- unique(d[c("node", "name")])
   nodes$n_species <- as.integer(table(factor(pres$node, levels = nodes$node)))
@@ -183,7 +199,8 @@ sf_linkage <- function(long, levels, species, group_of, min_shared = 1,
     if (scope == "within" && gi != gj) return(NULL)
     k <- length(intersect(sets[[p[1]]], sets[[p[2]]]))
     if (k < min_shared) return(NULL)
-    tibble::tibble(from = p[1], to = p[2], shared = k)
+    tibble::tibble(from = nodes$label[nodes$node == p[1]], to = nodes$label[nodes$node == p[2]],
+                   shared = k, from_id = p[1], to_id = p[2])
   }))
   list(nodes = nodes, edges = edges, presence = pres)
 }
@@ -195,7 +212,7 @@ sf_linkage_test <- function(long, levels, species, group_of, link, n_perm = 999,
                             seed = 20261005L, ...) {
   if (is.null(link$edges) || nrow(link$edges) == 0) return(link)
   set.seed(seed)
-  key <- paste(link$edges$from, link$edges$to)
+  key <- paste(link$edges$from_id, link$edges$to_id)
   obs <- link$edges$shared; obs_tot <- sum(obs)
   ge <- numeric(length(obs)); ge_tot <- 0
   smp <- names(levels)
@@ -206,7 +223,7 @@ sf_linkage_test <- function(long, levels, species, group_of, link, n_perm = 999,
       perm[idx] <- sample(levels[idx])
     }
     pl <- sf_linkage(long, perm, species, group_of, min_shared = 0, ...)
-    k <- if (is.null(pl$edges)) numeric(0) else stats::setNames(pl$edges$shared, paste(pl$edges$from, pl$edges$to))
+    k <- if (is.null(pl$edges)) numeric(0) else stats::setNames(pl$edges$shared, paste(pl$edges$from_id, pl$edges$to_id))
     kb <- ifelse(is.na(k[key]), 0, k[key])
     ge <- ge + (kb >= obs)
     ge_tot <- ge_tot + (sum(kb) >= obs_tot)
@@ -223,7 +240,7 @@ sf_linkage_test <- function(long, levels, species, group_of, link, n_perm = 999,
 sf_tree_tips <- function(tab, groups, top_n = 60, min_samples = 2, widespread = character(0)) {
   n_tot <- rowSums(as.matrix(tab[paste0("n_", groups)]))
   elig <- tab[n_tot >= min_samples, , drop = FALSE]
-  top <- elig$name[order(-elig$abund_all)][seq_len(min(top_n, nrow(elig)))]
+  top <- elig$name[order(-elig$all_abund)][seq_len(min(top_n, nrow(elig)))]
   unique(c(widespread, top))
 }
 

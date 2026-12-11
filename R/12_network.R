@@ -642,15 +642,24 @@ run_network <- function(cleaned, cfg) {
 
   if (!isFALSE(chord_cfg$per_group %||% TRUE) && !is.null(group) &&
       group %in% colnames(df)) {
+    # Slugs come from every level of the full table (so chord and sankey agree
+    # and a filtered-out level cannot shift the others), unique, and never
+    # "overall"; file_index.csv maps level -> file for the report and panels.
+    slugs <- level_slugs(df_all[[group]])
+    idx <- list()
     for (lvl in sort(unique(df[[group]]))) {
       sub <- dplyr::filter(df, .data[[group]] == lvl)
       if (nrow(sub) == 0) next
-      safe <- gsub("[^A-Za-z0-9_-]+", "_", lvl)
+      safe <- slugs[[lvl]]
+      idx[[length(idx) + 1]] <- data.frame(kind = "chord", label = lvl, slug = safe,
+                                           file = sprintf("chord_%s.png", safe),
+                                           stringsAsFactors = FALSE)
       .network_render_chord(
         sub, file.path(fig_dir, sprintf("chord_%s.png", safe)),
         palette_name, start_degree
       )
     }
+    if (length(idx) > 0) file_index_write(ds_dir, do.call(rbind, idx))
   }
 }
 
@@ -899,14 +908,23 @@ run_network <- function(cleaned, cfg) {
 
   if (!isFALSE(scfg$per_group %||% TRUE) && !is.null(group) &&
       group %in% colnames(df)) {
+    # Slugs come from every level of the full table (so chord and sankey agree
+    # and a filtered-out level cannot shift the others), unique, and never
+    # "overall"; file_index.csv maps level -> file for the report and panels.
+    slugs <- level_slugs(df_all[[group]])
+    idx <- list()
     for (lvl in sort(unique(df[[group]]))) {
       sub <- dplyr::filter(df, .data[[group]] == lvl)
       if (nrow(sub) == 0) next
-      safe <- gsub("[^A-Za-z0-9_-]+", "_", lvl)
+      safe <- slugs[[lvl]]
+      idx[[length(idx) + 1]] <- data.frame(kind = "sankey", label = lvl, slug = safe,
+                                           file = sprintf("sankey_%s.html", safe),
+                                           stringsAsFactors = FALSE)
       .network_render_sankey(
         sub, file.path(fig_dir, sprintf("sankey_%s.html", safe)), scfg
       )
     }
+    if (length(idx) > 0) file_index_write(ds_dir, do.call(rbind, idx))
   }
 }
 
