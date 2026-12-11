@@ -46,6 +46,18 @@ COPY .Rprofile renv.lock ./
 COPY renv/activate.R renv/settings.json ./renv/
 RUN R -e "renv::restore(prompt = FALSE)"
 
+# 2b. TEST-ONLY layer: testthat, so CI (and users) can run tests/testthat inside the
+#     image (.github/workflows/container.yml). It is deliberately NOT in renv.lock:
+#     the lockfile describes what the analysis needs, and hand-adding testthat plus
+#     its ~8 missing dependencies (callr, processx, ps, pkgload, waldo, ...) would
+#     mean writing lock records by hand. renv::install() adds only what is missing
+#     and keeps every package restored above at its locked version (the version
+#     requirements of testthat 3.3.x are already met by the lock). Pinned for
+#     reproducibility; placed before the source COPY so code edits do not rebuild it.
+ARG TESTTHAT_VERSION=3.3.2
+RUN R -e "renv::install('testthat@${TESTTHAT_VERSION}', prompt = FALSE)" && \
+    Rscript -e "library(testthat); cat('testthat', as.character(packageVersion('testthat')), 'OK\n')"
+
 # 3. Copy the rest of the repo (code edits invalidate only from here down).
 COPY . /opt/meridian
 
