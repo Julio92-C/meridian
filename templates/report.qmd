@@ -35,6 +35,8 @@ invisible(lapply(sort(list.files(file.path(repo_root, "R"),
                                  full.names = TRUE)), source))
 # stage_ran() / enabled_stages(): which stages' outputs belong to this run.
 source(file.path(repo_root, "R", "utils_stage_outputs.R"))
+# file_index_read() / file_index_label(): level -> file names (utils_names.R).
+source(file.path(repo_root, "R", "utils_names.R"))
 cfg_path <- params$config
 if (!file.exists(cfg_path)) cfg_path <- file.path(repo_root, cfg_path)
 cfg <- load_config(cfg_path)
