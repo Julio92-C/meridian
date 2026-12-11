@@ -25,9 +25,9 @@ row <- function(n) tab[tab$name == n, ]
 
 test_that("categories follow the membership pattern", {
   expect_equal(row("wide")$category, "shared:all")
-  expect_equal(row("spor")$category, "shared:A+B")
+  expect_equal(row("spor")$category, "shared:A + B")
   expect_equal(row("onlyC")$category, "unique:C")
-  expect_equal(row("ab")$pattern, "A+B")
+  expect_equal(row("ab")$pattern, "A + B")
 })
 
 test_that("tiers use both the sample and the prevalence rule over the pattern", {

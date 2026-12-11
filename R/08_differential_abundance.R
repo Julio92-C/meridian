@@ -256,8 +256,12 @@ da_run_glm <- function(level, mat, meta_use, sid, design_str,
   # (BH-adjusted by default when fdr.method = "BH"). The intercept is
   # written as "Intercept::Est" but "(Intercept):pval" — handle both.
   coef_names <- setdiff(colnames(mm), "(Intercept)")
+  # Unique file stems (two coefficients such as "x70+" / "x70-" sanitise alike);
+  # file_index.csv maps coefficient -> file.
+  coef_safe <- stats::setNames(name_slugs(coef_names, reserved = character(0)), coef_names)
+  coef_idx <- list()
   for (cf in coef_names) {
-    safe <- gsub("[^A-Za-z0-9]+", "_", cf)
+    safe <- coef_safe[[cf]]
     est_col <- paste0(cf, ":Est")
     p_col   <- paste0(cf, ":pval")
     q_col   <- paste0(cf, ":pval.padj")
@@ -275,11 +279,15 @@ da_run_glm <- function(level, mat, meta_use, sid, design_str,
                           colnames(cand))
     readr::write_csv(cand[, pub_cols, drop = FALSE],
                      file.path(ds_dir, paste0("candidates_", safe, ".csv")))
+    coef_idx[[length(coef_idx) + 1]] <- data.frame(
+      kind = "glm_coef", label = cf, slug = safe,
+      file = paste0("candidates_", safe, ".csv"), stringsAsFactors = FALSE)
     pipeline_log(cfg, sprintf(
       "DA[%s] glm %s: %d features with BH-adj p < %.3g",
       level, cf, nrow(cand), alpha
     ))
   }
+  if (length(coef_idx) > 0) file_index_write(ds_dir, do.call(rbind, coef_idx))
   invisible(NULL)
 }
 
@@ -457,7 +465,15 @@ da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
 
   # ---- 2. Pairwise t-test for every group pair ---------------------------
   pairs <- utils::combn(group_levels, 2, simplify = FALSE)
-  comp_name <- function(p) gsub("[^A-Za-z0-9]+", "_", paste(p, collapse = "_vs_"))
+  # One unique, filesystem-safe name per pair (R/utils_names.R): `70+`/`70-` or
+  # `a b`/`a_b` no longer collapse onto one file. Computed over all pairs (also
+  # those skipped below) so a name never depends on which pairs ran; the
+  # pair -> file map is written to file_index.csv.
+  pair_cn <- stats::setNames(
+    name_slugs(vapply(pairs, function(p) paste(p, collapse = "_vs_"), character(1)),
+               reserved = character(0)),
+    vapply(pairs, function(p) paste(match(p, group_levels), collapse = "-"), character(1)))
+  comp_name <- function(p) pair_cn[[paste(match(p, group_levels), collapse = "-")]]
 
   raw_results   <- list()
   prefixed_list <- list()
@@ -530,6 +546,16 @@ da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
     other    <- setdiff(colnames(prefixed), feature_col)
     names(prefixed)[match(other, names(prefixed))] <- paste0(cn, "_", other)
     prefixed_list[[cn]] <- prefixed
+  }
+
+  if (length(raw_results) > 0) {
+    pair_idx <- do.call(rbind, lapply(pairs, function(p) {
+      cn <- comp_name(p)
+      if (!cn %in% names(raw_results)) return(NULL)
+      data.frame(kind = "pair", label = paste(p, collapse = " vs "), slug = cn,
+                 file = paste0(cn, ".tsv"), stringsAsFactors = FALSE)
+    }))
+    file_index_write(ds_dir, pair_idx)
   }
 
   if (length(prefixed_list) == 0) {

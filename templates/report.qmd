@@ -737,11 +737,15 @@ render_daa_level <- function(level_label, bundle, level_short) {
   fig_subdir <- fig_of("differential_abundance", level_short)
   cat(sprintf("\n### %s\n\n", level_label))
   cat("::: {.panel-tabset}\n\n")
+  da_index <- file_index_read(dirname(bundle$pair_files[[1]]))
   for (pf in bundle$pair_files) {
     cn <- tools::file_path_sans_ext(basename(pf))
+    # Tab title: the pair as "<level A> vs <level B>" from file_index.csv (the
+    # file stem is a sanitised, uniquified slug of it).
+    pair_label <- file_index_label(da_index, "pair", pf)
     df <- read_tsv_safe(pf)
     if (is.null(df) || !nrow(df)) next
-    cat(sprintf("\n#### %s\n\n", cn))
+    cat(sprintf("\n#### %s\n\n", pair_label))
     cat("::: {.panel-tabset}\n\n")
 
     volcano_png <- file.path(fig_subdir, paste0("volcano_", cn, ".png"))
@@ -915,7 +919,7 @@ cat("\n#### Overall\n\n")
 print(htmltools::tagList(img_card(fig$network$chord_overall)))
 if (isTRUE(rcfg$show_per_group_chord) && length(fig$network$chord_groups)) {
   for (p in fig$network$chord_groups) {
-    lvl <- sub("^chord_", "", tools::file_path_sans_ext(basename(p)))
+    lvl <- file_index_label(file_index_read(ds_of("network")), "chord", p, "chord_")
     cat(sprintf("\n\n#### %s\n\n", lvl))
     print(htmltools::tagList(img_card(p)))
   }
@@ -944,7 +948,7 @@ link_card(fig$network$sankey_overall,
 #| output: asis
 if (isTRUE(rcfg$show_per_group_sankey) && length(fig$network$sankey_groups)) {
   for (p in fig$network$sankey_groups) {
-    lvl <- sub("^sankey_", "", tools::file_path_sans_ext(basename(p)))
+    lvl <- file_index_label(file_index_read(ds_of("network")), "sankey", p, "sankey_")
     cat(sprintf("\n**%s**\n\n", lvl))
     print(htmltools::tagList(link_card(
       p,

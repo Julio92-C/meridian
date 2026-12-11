@@ -57,23 +57,29 @@ sf_prepare_inputs <- function(cleaned, cfg, stage = "Shared fraction", key = "sh
 }
 
 # Display colour for each category: unique -> group colour; shared -> blend
-# of the colours of the groups in the pattern.
-sf_category_colours <- function(categories, pal) {
+# of the colours of the groups in the pattern. `keys` are the categories'
+# pattern_key values (parallel to `categories`); membership is read from the
+# key, never from the category text, so a group may be named anything. `pal`
+# is in group order (group_palette()).
+sf_category_colours <- function(categories, pal, keys) {
   blend <- function(cols) {
     m <- grDevices::col2rgb(cols)
     grDevices::rgb(t(rowMeans(m)), maxColorValue = 255)
   }
-  vapply(categories, function(ct) {
-    grp <- sub("^(unique|shared):", "", ct)
-    gs <- if (grp == "all") names(pal) else strsplit(grp, "+", fixed = TRUE)[[1]]
-    if (startsWith(ct, "unique:")) pal[[gs]] else blend(pal[gs])
+  cols <- vapply(seq_along(categories), function(i) {
+    m <- unname(pal)[sf_key_members(keys[i])]
+    if (length(m) == 1) m else blend(m)
   }, character(1))
+  stats::setNames(cols, categories)
 }
+
+# One pattern_key per category (the first species of that category).
+sf_category_keys <- function(tab, categories) tab$pattern_key[match(categories, tab$category)]
 
 sf_category_label <- function(ct, groups) {
   ifelse(ct == "shared:all", if (length(groups) == 2) "Shared" else "Shared by all groups",
   ifelse(startsWith(ct, "unique:"), paste(sub("^unique:", "", ct), "only"),
-         paste("Shared:", gsub("+", " + ", sub("^shared:", "", ct), fixed = TRUE))))
+         paste("Shared:", sub("^shared:", "", ct))))
 }
 
 sf_theme <- function() {
@@ -146,11 +152,11 @@ run_shared_fraction <- function(cleaned, cfg) {
 
 sf_plot_prevalence_abundance <- function(tab, groups, pal, ws, file) {
   cats <- unique(tab$category)
-  cc <- sf_category_colours(cats, pal); names(cc) <- sf_category_label(cats, groups)
+  cc <- sf_category_colours(cats, pal, sf_category_keys(tab, cats)); names(cc) <- sf_category_label(cats, groups)
   d <- tab |> dplyr::mutate(cat = sf_category_label(.data$category, groups),
-                            y = log10(pmax(.data$abund_all, 1e-4)), x = .data$prev_all * 100)
-  lab <- d |> dplyr::filter(.data$name %in% ws | rank(-.data$abund_all) <= 4) |>
-    dplyr::slice_max(.data$abund_all, n = 10)
+                            y = log10(pmax(.data$all_abund, 1e-4)), x = .data$all_prev * 100)
+  lab <- d |> dplyr::filter(.data$name %in% ws | rank(-.data$all_abund) <= 4) |>
+    dplyr::slice_max(.data$all_abund, n = 10)
   p <- ggplot2::ggplot(d, ggplot2::aes(.data$x, .data$y)) +
     ggplot2::geom_point(ggplot2::aes(colour = .data$cat), size = 1, alpha = 0.6) +
     ggplot2::geom_point(data = d[d$name %in% ws, ], shape = 21, size = 2.6, stroke = 0.8,
@@ -183,11 +189,13 @@ sf_plot_pairwise <- function(pw, groups, file) {
 sf_plot_upset <- function(tab, groups, pal, file, top = 20) {
   # Bars of species found in one group only take that group's colour; shared
   # patterns are stacked by prevalence tier.
+  # Patterns are keyed by pattern_key (membership as 0/1 over the groups), not
+  # by their display text.
   only <- paste(groups, "only")
   d <- tab |> dplyr::mutate(tier = ifelse(is.na(.data$tier), paste(.data$pattern, "only"), .data$tier))
-  pat <- d |> dplyr::count(.data$pattern, name = "n") |> dplyr::slice_max(.data$n, n = top, with_ties = FALSE)
-  d <- d[d$pattern %in% pat$pattern, ]
-  d$pattern <- factor(d$pattern, levels = pat$pattern[order(-pat$n)])
+  pat <- d |> dplyr::count(.data$pattern_key, name = "n") |> dplyr::slice_max(.data$n, n = top, with_ties = FALSE)
+  d <- d[d$pattern_key %in% pat$pattern_key, ]
+  d$pattern <- factor(d$pattern_key, levels = pat$pattern_key[order(-pat$n)])
   d$tier <- factor(d$tier, c(only, SF_TIERS))
   fills <- c(stats::setNames(unname(pal[groups]), only), SF_TIER_COLOURS)
   bars <- ggplot2::ggplot(d, ggplot2::aes(.data$pattern, fill = .data$tier)) +
@@ -197,7 +205,7 @@ sf_plot_upset <- function(tab, groups, pal, file, top = 20) {
     sf_theme() + ggplot2::theme(axis.text.x = ggplot2::element_blank(), axis.ticks.x = ggplot2::element_blank(),
                                 legend.position = "top")
   mm <- expand.grid(pattern = levels(d$pattern), group = groups, stringsAsFactors = FALSE)
-  mm$on <- mapply(function(p, g) g %in% strsplit(p, "+", fixed = TRUE)[[1]], mm$pattern, mm$group)
+  mm$on <- mapply(function(p, g) sf_key_members(p)[match(g, groups)], mm$pattern, mm$group)
   mm$pattern <- factor(mm$pattern, levels(d$pattern)); mm$group <- factor(mm$group, rev(groups))
   dots <- ggplot2::ggplot(mm, ggplot2::aes(.data$pattern, .data$group)) +
     ggplot2::geom_line(data = mm[mm$on, ], ggplot2::aes(group = .data$pattern), colour = "grey30") +
@@ -256,7 +264,7 @@ sf_plot_widespread <- function(wt, groups, pal, el, file, min_reads = 2) {
 sf_plot_heatmap <- function(inp, tab, st, file) {
   sh <- tab[!is.na(tab$tier), , drop = FALSE]
   if (nrow(sh) == 0) return(invisible(NULL))
-  top <- sh |> dplyr::arrange(dplyr::desc(.data$min_prev_present), dplyr::desc(.data$abund_all)) |>
+  top <- sh |> dplyr::arrange(dplyr::desc(.data$min_prev_present), dplyr::desc(.data$all_abund)) |>
     dplyr::slice_head(n = st$heatmap_top_n)
   pct <- inp$long |> dplyr::group_by(.data$sample) |>
     dplyr::mutate(pct = .data$count / sum(.data$count) * 100) |> dplyr::ungroup() |>
@@ -295,8 +303,8 @@ sf_plot_linkage <- function(link, v, groups, pal, ws, file) {
   e <- link$edges
   p <- ggplot2::ggplot()
   if (!is.null(e) && nrow(e) > 0) {
-    e <- e |> dplyr::left_join(nd[c("node", "gx", "y")], by = c("from" = "node")) |>
-      dplyr::left_join(nd[c("node", "gx", "y")], by = c("to" = "node"), suffix = c("", "_to"))
+    e <- e |> dplyr::left_join(nd[c("node", "gx", "y")], by = c("from_id" = "node")) |>
+      dplyr::left_join(nd[c("node", "gx", "y")], by = c("to_id" = "node"), suffix = c("", "_to"))
     p <- p + ggplot2::geom_segment(data = e, ggplot2::aes(.data$gx, .data$y, xend = .data$gx_to, yend = .data$y_to,
                                                            linewidth = .data$shared, alpha = .data$shared),
                                    colour = SF_TIER_COLOURS[["widespread"]], lineend = "round") +

@@ -310,7 +310,16 @@ cluster_pool_counts <- function(mat, meta_use, sid, group, cluster_name) {
   cl  <- as.character(m[[cluster_name]])
   cl[is.na(cl)] <- paste0(".singleton_", samples[is.na(cl)])
   design <- cluster_design(grp, cl)
-  unit <- if (design == "within") paste(cl, grp, sep = "|") else cl
+  # Units are keyed by (cluster, group) integer codes, never by joined text, so
+  # a cluster id or group level containing "|" (or anything else) cannot merge
+  # two units. The id shown is "<cluster>|<group>", made unique with "#k" if
+  # two different pairs would print the same.
+  if (design == "within") {
+    code <- paste(match(cl, unique(cl)), match(grp, unique(grp)), sep = ":")
+    first <- !duplicated(code)
+    lab <- unique_labels(paste(cl[first], grp[first], sep = "|"))
+    unit <- lab[match(code, code[first])]
+  } else unit <- cl
   units <- unique(unit)
   pooled <- vapply(units, function(u) rowSums(mat[, unit == u, drop = FALSE]),
                    numeric(nrow(mat)))
