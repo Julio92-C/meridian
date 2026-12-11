@@ -35,8 +35,11 @@ name_slugs <- function(x, reserved = NAME_SLUG_RESERVED, keep = "") {
 }
 
 # Named slug vector (names = levels) for the levels of a grouping variable.
+# Byte-order sort (method = "radix"), not the locale's: which level keeps the
+# plain slug on a collision must not depend on the OS (Windows and Linux
+# collate "-" and "_" differently).
 level_slugs <- function(levels, keep = "_-") {
-  lv <- sort(unique(as.character(levels[!is.na(levels)])))
+  lv <- sort(unique(as.character(levels[!is.na(levels)])), method = "radix")
   stats::setNames(name_slugs(lv, keep = keep), lv)
 }
 
