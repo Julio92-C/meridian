@@ -3,9 +3,14 @@
 # Usage:
 #   Rscript run_pipeline.R projects/chicken_batch1/config.yaml
 
-MERIDIAN_VERSION <- "1.3.1"
+MERIDIAN_VERSION <- "1.4.0"
 
 `%||%` <- function(a, b) if (is.null(a)) b else a
+
+# Plots that are not saved explicitly must not open R's default pdf device,
+# which writes Rplots.pdf into the working directory: the container image is
+# read-only (/opt/meridian). A null pdf device discards them instead.
+options(device = function(...) grDevices::pdf(NULL))
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) != 1) stop("Usage: Rscript run_pipeline.R <config.yaml>")
