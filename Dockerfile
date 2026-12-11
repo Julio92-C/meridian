@@ -6,9 +6,9 @@
 # the pipeline consumes their pre-computed CSV/text outputs. See README
 # "Running in a container".
 #
-# Build:  docker build -t meridian:v1.3.1 .
+# Build:  docker build -t meridian:v1.4.0 .
 # Run:    docker run --rm -e MERIDIAN_PROJECT_ROOT=/data \
-#           -v /host/study_dir:/data meridian:v1.3.1 projects/chicken_batch1/config.yaml
+#           -v /host/study_dir:/data meridian:v1.4.0 projects/chicken_batch1/config.yaml
 
 # Base pinned by digest (multi-arch index) so rebuilds are reproducible; the tag
 # is kept for humans. To bump: look up the new RELEASE_3_xx digest and update both.

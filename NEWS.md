@@ -1,3 +1,118 @@
+# MERIDIAN 1.4.0
+
+**Results change for existing configs.** The community stages now run at
+species rank with one count floor by default, several gene-stage statistics are
+corrected, and some output file and column names change. To reproduce v1.3
+community results set `taxa_filter.rank: all` and the old per-stage floors.
+Design: docs/superpowers/specs/2026-12-10-v1.4.0-community-defaults-design.md.
+
+## Community stages (#2, #8, #9)
+
+- Species rank by default. `cleaned$noncontaminants` holds Re-centrifuge
+  cumulative clade counts (a read assigned to a species is also counted at its
+  genus, family ... root). Taxonomy, shared fraction, taxa tree, relative
+  abundance, alpha diversity, beta diversity, taxa DA and the genus heatmap now
+  keep rank `S` only (`taxa_filter.rank`, default `["S"]`; `all` opts out).
+  Before, alpha richness counted clade rows and Shannon/Simpson counted reads
+  several times. Rows of unknown rank (taxids missing from the Kraken2
+  taxonomy, e.g. new NCBI kingdom-level nodes, which carry near-total clade
+  counts) are dropped and logged with their read count.
+- One floor rule: `<stage>.min_count_per_sample` overrides
+  `filters.min_count_per_sample`, default 5, and every community stage keeps
+  `count >= N` (relative abundance, beta, alpha and DA used `>`; alpha had no
+  floor and DA 0). A floor sensitivity run now changes alpha diversity and DA.
+- Opt-in rarefied alpha diversity: `alpha_diversity.rarefy_depth` (an integer or
+  `"min"`) and `rarefy_iterations` (default 100), seeded; writes
+  `alpha_diversity_rarefied.csv` and figures under `alpha_diversity/rarefied/`.
+- Alpha diversity from a precomputed CSV logs a warning: those indices are not
+  rank-filtered or floored (`alpha_diversity.source: computed` applies the
+  defaults). `alpha_diversity.species_rank_only` is deprecated.
+- Default (non-cluster) PERMANOVA and PERMDISP are seeded, so p-values are
+  reproducible.
+- Taxonomy and genus heatmaps rank the top-N by mean over all analysed samples
+  (absences count as zero).
+
+## Gene stages and network (#3, #4)
+
+- TPM is normalised per (sample, database); ARG, VF and replicon TPM no longer
+  dilute each other. A GENE name present in two databases stays separate.
+- Gene-stage alpha diversity includes analysed samples with no hits
+  (richness 0); the resistome organism deep-dive fills zeros too.
+- Abundance-violin tests use one value per sample (mean log(TPM + 1) over its
+  gene hits) instead of treating gene hits as independent.
+- Network: each taxon's Bracken count enters sample→taxon edges, sample
+  clusters and the Sankey rankings once per sample (it was multiplied by the
+  number of gene hits). Manifest and report text describe a co-occurrence
+  network (there is no correlation); the report's 0.3 edge-weight filter is
+  removed.
+- Fix: violin plots with a significant pair no longer fail with
+  "Column <group> not found" (bracket layer inherited `fill`).
+
+## Inputs (#5)
+
+- Sample names keep their dots (`S1.2` was cut to `S1`); only the path prefix
+  and a known file extension (`.rcf`, `.kreport`, ...) are stripped, and
+  colliding names stop the run.
+- Declared controls that are all absent from the Re-centrifuge table are an
+  error unless `metadata.controls_upstream_subtracted: true`.
+- ABRicate hits are de-duplicated per sample and database; `taxid_fixes` no
+  longer drop taxa from the Bracken join (now on sample and taxid); the
+  non-taxon name filter is exact/anchored instead of a substring match, and
+  every removal is logged.
+
+## Group levels and file names (#1, #7)
+
+- Any group level works in every stage, including `+`, `/`, `|`, spaces and
+  non-ASCII (e.g. `70+`, `≥70`). Code never parses display labels.
+- Output file names from group levels are unique (`_2`, `_3` on collision;
+  `overall` reserved for network files) and listed in
+  `Datasets/<stage>/file_index.csv`, which the report and panels read.
+- `shared_fraction_species.csv`: `n_groups` → `groups_present`, `prev_all` →
+  `all_prev`, `abund_all` → `all_abund`; new `pattern_key`; pattern text uses
+  " + ". Linkage edges gain `from_id` / `to_id`.
+- Group values that are empty or blank stop the run at load.
+
+## Differential abundance (#11)
+
+- New `differential_abundance.paired` (default `false`, unchanged results). With
+  `true`, a within-patient design with exactly two groups is tested paired:
+  pooled patient × group units are ordered by patient, patients missing a group
+  are dropped (logged), and at least 3 pairs are required. Each comparison logs
+  whether it was paired. ALDEx2's `aldex()` does not pass `paired.test` to its
+  t-test step (it is hard-coded `FALSE` in ALDEx2 1.42.0), so the paired path
+  calls `aldex.clr` / `aldex.ttest` / `aldex.effect` directly.
+- A glm `design:` with extra variables now works in patient-aware mode: each
+  design variable is carried into the pooled metadata when constant within a
+  unit, otherwise the run stops naming the variable.
+
+## Report, outputs, container (#6, #12)
+
+- The report renders from a temporary copy of `templates/` (works on a
+  read-only image); a failed Quarto render is now a stage error (it used to
+  pass silently and could ship a stale report).
+- Each stage clears its own output folders at start, and the report, manifest,
+  DAA tree, virulome and network read only outputs of stages that ran in this
+  run.
+- Repo: study projects under `projects/` are ignored unless allow-listed; the
+  image contains only the demo project. Public project configs use
+  `project_root: "<local>/..."`: run them with `MERIDIAN_PROJECT_ROOT` or a
+  local copy (README).
+- Container: GitHub Actions pinned by commit SHA, push job alone holds
+  `packages: write`; base image pinned by digest; Quarto `.deb` checked by
+  sha256.
+
+## Tests and CI (#10)
+
+- CI runs the testthat suite and an end-to-end run of the
+  `tests/fixtures/chicken_batch1` fixture (read-only image, report render
+  included; no stage errors, report > 1 MB, manifest written) inside the built
+  image on every push and pull request; a `v*` tag pushes an image only after
+  both pass. testthat 3.3.2 is installed in a test-only image layer.
+- Golden-value tests on the fixture guard species-rank richness and Shannon,
+  PERMANOVA R², the species count after the floor, TPM per database and the
+  per-sample violin test. `scripts/run_tests.R` runs the suite locally.
+
+
 # MERIDIAN 1.3.1
 
 - Fix (`shared_fraction`): the stage keeps species-rank rows only (as R/05), so
