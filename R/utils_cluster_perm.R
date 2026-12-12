@@ -303,14 +303,27 @@ cluster_write_beta_txt <- function(res, file, group, cluster_name, label) {
 # patient x group (within design) so each pooled unit is one replicate.
 # Returns the pooled matrix, a metadata frame keyed by unit id in `sid`
 # (with `group` and the cluster column), and the sample -> unit map.
-cluster_pool_counts <- function(mat, meta_use, sid, group, cluster_name) {
+# `design_vars`: further metadata columns (e.g. the variables of a glm
+# `design:` formula) to carry into the pooled metadata. Each must be constant
+# within a pooled unit (the unit's value is kept); otherwise stop().
+cluster_pool_counts <- function(mat, meta_use, sid, group, cluster_name,
+                                design_vars = character(0)) {
   samples <- colnames(mat)
   m   <- meta_use[match(samples, as.character(meta_use[[sid]])), , drop = FALSE]
   grp <- as.character(m[[group]])
   cl  <- as.character(m[[cluster_name]])
   cl[is.na(cl)] <- paste0(".singleton_", samples[is.na(cl)])
   design <- cluster_design(grp, cl)
-  unit <- if (design == "within") paste(cl, grp, sep = "|") else cl
+  # Units are keyed by (cluster, group) integer codes, never by joined text, so
+  # a cluster id or group level containing "|" (or anything else) cannot merge
+  # two units. The id shown is "<cluster>|<group>", made unique with "#k" if
+  # two different pairs would print the same.
+  if (design == "within") {
+    code <- paste(match(cl, unique(cl)), match(grp, unique(grp)), sep = ":")
+    first <- !duplicated(code)
+    lab <- unique_labels(paste(cl[first], grp[first], sep = "|"))
+    unit <- lab[match(code, code[first])]
+  } else unit <- cl
   units <- unique(unit)
   pooled <- vapply(units, function(u) rowSums(mat[, unit == u, drop = FALSE]),
                    numeric(nrow(mat)))
@@ -319,6 +332,62 @@ cluster_pool_counts <- function(mat, meta_use, sid, group, cluster_name) {
   pm <- data.frame(units, grp[match(units, unit)], cl[match(units, unit)],
                    stringsAsFactors = FALSE)
   names(pm) <- c(sid, group, cluster_name)
+  for (v in setdiff(intersect(design_vars, colnames(m)), names(pm))) {
+    x <- m[[v]]
+    varies <- vapply(units, function(u) {
+      length(unique(x[unit == u & !is.na(x)])) > 1
+    }, logical(1))
+    if (any(varies)) {
+      stop(sprintf(paste0(
+        "cluster_pool_counts: design variable '%s' varies within %d pooled unit(s) (e.g. %s); ",
+        "it must be constant within each %s to be used in patient-aware mode"),
+        v, sum(varies), paste(utils::head(units[varies], 3), collapse = ", "),
+        if (design == "within") "cluster x group unit" else "cluster"))
+    }
+    first <- vapply(units, function(u) {
+      i <- which(unit == u & !is.na(x))
+      if (length(i)) i[1] else which(unit == u)[1]
+    }, integer(1))
+    pm[[v]] <- x[first]
+  }
   list(mat = pooled, meta = pm,
        unit_of = setNames(unit, samples), design = design)
+}
+
+# Pairing for a paired test on pooled within-design units (one unit per
+# cluster x group; `meta_pool` = cluster_pool_counts()$meta). Exactly two
+# groups are required. Clusters that lack one of the two groups cannot form a
+# pair and are dropped; fewer than `min_pairs` complete pairs is an error.
+# Returns the unit ids ordered group 1 (all clusters), then group 2 (the same
+# clusters in the same order), so position i in each block is one cluster --
+# the ordering ALDEx2's paired tests assume -- plus the dropped units/clusters.
+cluster_pair_order <- function(meta_pool, sid, group, cluster_name,
+                               levels = NULL, min_pairs = 3L) {
+  id  <- as.character(meta_pool[[sid]])
+  grp <- as.character(meta_pool[[group]])
+  cl  <- as.character(meta_pool[[cluster_name]])
+  lev <- levels %||% sort(unique(grp))
+  if (length(lev) != 2) {
+    stop(sprintf(paste0(
+      "differential_abundance.paired: a paired test needs exactly 2 groups, found %d (%s); ",
+      "set differential_abundance.paired to false or compare two groups"),
+      length(lev), paste(lev, collapse = ", ")))
+  }
+  if (anyDuplicated(paste(cl, grp, sep = "\r"))) {
+    stop("differential_abundance.paired: more than one pooled unit per cluster and group")
+  }
+  in1 <- cl[grp == lev[1]]
+  in2 <- cl[grp == lev[2]]
+  both <- in1[in1 %in% in2]
+  dropped_cl <- setdiff(unique(cl[grp %in% lev]), both)
+  if (length(both) < min_pairs) {
+    stop(sprintf(paste0(
+      "differential_abundance.paired: only %d cluster(s) have both '%s' and '%s' ",
+      "(need >= %d complete pairs); set differential_abundance.paired to false"),
+      length(both), lev[1], lev[2], min_pairs))
+  }
+  ord <- c(id[grp == lev[1]][match(both, in1)], id[grp == lev[2]][match(both, in2)])
+  list(order = ord, clusters = both, levels = lev, n_pairs = length(both),
+       dropped_clusters = dropped_cl,
+       dropped_units = setdiff(id, ord))
 }

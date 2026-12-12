@@ -184,7 +184,10 @@ git_short_sha <- function(repo_root) {
 
 stage_status <- function(cfg, name, stage_times) {
   default <- isTRUE(.STAGE_DEFAULT_ENABLED[[name]])
-  enabled <- isTRUE(cfg$stages[[name]] %||% default)
+  # enabled_stages() is the runner's own list, so daa_tree (which needs
+  # differential_abundance) is "skipped" here exactly when it did not run.
+  enabled <- if (name %in% names(.STAGE_OUTPUT_DIRS))
+    name %in% enabled_stages(cfg) else isTRUE(cfg$stages[[name]] %||% default)
   if (!enabled) return("skipped")
   # Errors caught by run_pipeline.R's stage safety net win over partial
   # artifacts the stage may have written before failing.
@@ -331,7 +334,7 @@ build_stage_relative_abundance <- function(cfg, stage_times) {
     tables     = Filter(Negate(is.null), list(
       table_entry(cfg, ds_path(cfg, "relative_abundance/composition_long.csv"),
                   kind = "composition_long",
-                  description = "Long-form per-sample taxon relative abundance, filtered to count > min_count_per_sample."),
+                  description = "Long-form per-sample taxon relative abundance, filtered to count >= min_count_per_sample."),
       table_entry(cfg, ds_path(cfg, "relative_abundance/relative_abundance_group.csv"),
                   kind = "composition_group",
                   description = "Per-group mean of the per-sample relative abundance (%) for the top-N taxa plus Others, with n samples per group.")
@@ -715,7 +718,7 @@ build_stage_network <- function(cfg, stage_times) {
                   description = "Network nodes with degree and module assignment."),
       table_entry(cfg, ds_path(cfg, "network/gephi_edges.csv"),
                   kind = "network_edges",
-                  description = "Network edges with correlation weights."),
+                  description = "Network edges: sample-taxon edges weighted by Bracken read counts, taxon-gene edges binary (weight 1)."),
       table_entry(cfg, ds_path(cfg, "network/topology.csv"),
                   kind = "network_topology",
                   description = "Whole-network topology metrics."),
@@ -745,10 +748,10 @@ build_stage_network <- function(cfg, stage_times) {
       Filter(Negate(is.null), list(
         figure_entry(cfg, fig_path(cfg, "network/network.png"),
                      kind = "network_graph",
-                     caption_seed = "Co-occurrence network coloured by module; edge weight by correlation."),
+                     caption_seed = "Tripartite sample-taxon-gene co-occurrence network coloured by module; sample-taxon edges weighted by read count, taxon-gene edges binary."),
         figure_entry(cfg, fig_path(cfg, "network/chord_overall.png"),
                      kind = "chord",
-                     caption_seed = "Overall chord diagram of taxon co-occurrence."),
+                     caption_seed = "Overall chord diagram linking taxa to the genes (resistance classes) detected in them."),
         figure_entry(cfg, fig_path(cfg, "network/sankey_overall.html"),
                      kind = "sankey",
                      caption_seed = "Overall sankey diagram of taxon flows."),

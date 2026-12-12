@@ -11,7 +11,7 @@
 #   venn_vf_functions.png         VF functions shared across groups
 #   alpha_<metric>_violin.png     Violin + boxplot + KW annotation
 #   alpha_<metric>_bar.png        Per-sample bar plot faceted by group
-#   vf_abundance_violin.png       Per-(sample,gene) log(TPM) by group + KW
+#   vf_abundance_violin.png       Per-sample mean log(TPM+1) by group + KW
 #   pcoa.png                      VF-profile PCoA, ellipses, PERMANOVA/PERMDISP
 #   pheatmap_genes.png            Gene × sample, min-max scaled, Function sidebar
 #   pheatmap_functions.png        Function × sample, min-max scaled
@@ -84,7 +84,10 @@ run_virulome <- function(cleaned, cfg) {
 
   # ---- (1) Alpha diversity on gene-level TPM ---------------------------
   alpha_metric <- vcfg$alpha_metric %||% "richness"
-  alpha <- ge_compute_alpha(vfdb, group)
+  # Analysed samples with no hit in this database count as richness 0 /
+  # Shannon 0 (not dropped), so the KW tests see the whole cohort.
+  alpha <- ge_compute_alpha(vfdb, group,
+                            samples = ge_analysed_samples(cleaned, cfg, group))
   readr::write_csv(alpha, file.path(ds_dir, "alpha_diversity.csv"))
 
   # Pre-pass: compute both per-metric KW p-values before rendering so we
@@ -273,7 +276,9 @@ run_virulome <- function(cleaned, cfg) {
   # whole matrix; stars annotated on the heatmap cells.
   arg_csv <- file.path(cfg$project_root, cfg$outputs$datasets_dir,
                        "resistome/drug_class_per_sample_TPM.csv")
-  if (file.exists(arg_csv) && nrow(vfdb_fun) > 0 &&
+  # Only when resistome ran (and did not fail) in this run: its folder is
+  # otherwise a leftover from an earlier one.
+  if (stage_ran(cfg, "resistome") && file.exists(arg_csv) && nrow(vfdb_fun) > 0 &&
       requireNamespace("pheatmap", quietly = TRUE)) {
     arg_long <- readr::read_csv(arg_csv, show_col_types = FALSE)
     vf_long  <- vfdb_fun |>

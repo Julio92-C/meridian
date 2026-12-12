@@ -224,8 +224,33 @@ ge_apply_literal_renames <- function(x, renames) {
   out
 }
 
+# The set of samples a gene stage analyses: every sample that survived the
+# Bracken / contaminant filter (cleaned$noncontaminants) and has a non-NA
+# `group` in the metadata. Returns data.frame(sample, <group>), or NULL when
+# it cannot be determined (the caller then falls back to detected samples
+# only). Used so samples with no ARG / VF / replicon hit count as richness 0
+# instead of silently vanishing from alpha diversity and its tests.
+ge_analysed_samples <- function(cleaned, cfg, group) {
+  src <- cleaned$noncontaminants
+  if (is.null(src) || !"sample" %in% colnames(src)) return(NULL)
+  sid <- cfg$metadata$sample_id_col
+  out <- tryCatch({
+    meta <- readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
+                            show_col_types = FALSE)
+    meta[[sid]] <- as.character(meta[[sid]])
+    s <- data.frame(sample = unique(as.character(src$sample)),
+                    stringsAsFactors = FALSE)
+    s[[group]] <- meta[[group]][match(s$sample, meta[[sid]])]
+    s[!is.na(s[[group]]), , drop = FALSE]
+  }, error = function(e) NULL)
+  if (is.null(out) || nrow(out) == 0) NULL else out
+}
+
 # Per-sample richness + Shannon on a log(value + 1) gene matrix.
-ge_compute_alpha <- function(df, group, value_col = "TPM") {
+# `samples` (optional, from ge_analysed_samples) is the analysed sample set:
+# samples in it with no row in `df` are returned with richness 0 / Shannon 0
+# rather than dropped. NULL keeps the detected-samples-only behaviour.
+ge_compute_alpha <- function(df, group, value_col = "TPM", samples = NULL) {
   abund <- df |>
     dplyr::mutate(val_log = log(.data[[value_col]] + 1)) |>
     dplyr::group_by(.data$sample, .data$GENE) |>
@@ -248,7 +273,18 @@ ge_compute_alpha <- function(df, group, value_col = "TPM") {
     }, numeric(1)),
     stringsAsFactors = FALSE
   )
-  dplyr::left_join(out, group_per_sample, by = "sample")
+  out <- dplyr::left_join(out, group_per_sample, by = "sample")
+  if (is.null(samples) || nrow(samples) == 0) return(out)
+  samples <- data.frame(sample = as.character(samples$sample),
+                        samples[, group, drop = FALSE],
+                        stringsAsFactors = FALSE)
+  samples <- samples[!duplicated(samples$sample) &
+                       !samples$sample %in% out$sample, , drop = FALSE]
+  if (nrow(samples) == 0) return(out)
+  samples$richness <- 0
+  samples$shannon  <- 0
+  rbind(out[, c("sample", "richness", "shannon", group)],
+        samples[, c("sample", "richness", "shannon", group)])
 }
 
 # Kruskal-Wallis test of `metric` ~ `group` on the alpha table. Returns NULL
@@ -422,7 +458,33 @@ ge_plot_alpha_bar <- function(alpha, group, metric, kw, pal_group, file,
   save_panel_ggplot(file, p, width = bw, height = 5, dpi = 300)
 }
 
-# Per-(sample, gene) log(value + 1) abundance plot coloured by group,
+# One abundance value per sample: the mean of log(value + 1) over the
+# sample's gene hits. Total TPM cannot serve as the per-sample value because
+# it is fixed at 1e6 per (sample, DATABASE) by R/03. Samples are the
+# independent units, so tests must run on this table, not on (sample, gene)
+# rows (pseudoreplication: hits of one sample are not independent).
+ge_abundance_per_sample <- function(df, group, value_col = "TPM") {
+  if (!value_col %in% colnames(df) || nrow(df) == 0) return(NULL)
+  v <- data.frame(
+    sample  = as.character(df$sample),
+    grp_val = df[[group]],
+    log_val = log(df[[value_col]] + 1),
+    stringsAsFactors = FALSE
+  )
+  v <- v[is.finite(v$log_val), , drop = FALSE]
+  if (nrow(v) == 0) return(NULL)
+  grp <- v$grp_val[!duplicated(v$sample)]
+  names(grp) <- v$sample[!duplicated(v$sample)]
+  out <- data.frame(
+    sample  = names(grp),
+    grp_val = unname(grp),
+    log_val = as.numeric(tapply(v$log_val, v$sample, mean)[names(grp)]),
+    stringsAsFactors = FALSE
+  )
+  out
+}
+
+# Per-sample log(value + 1) abundance plot coloured by group,
 # with Kruskal-Wallis global p annotated in the upper-right corner AND
 # pairwise Wilcoxon comparisons bracketed above the boxplots
 # (asterisks: * p<0.05, ** p<0.01, *** p<0.001, **** p<0.0001).
@@ -436,22 +498,19 @@ ge_plot_abundance_violin <- function(df, group, pal_group, file,
                                       value_col = "TPM",
                                       y_label = "log(TPM)") {
   if (!value_col %in% colnames(df) || nrow(df) == 0) return(invisible(NULL))
-  v <- data.frame(
-    sample  = df$sample,
-    grp_val = df[[group]],
-    log_val = log(df[[value_col]] + 1)
-  )
-  v <- v[is.finite(v$log_val), , drop = FALSE]
-  if (dplyr::n_distinct(v$grp_val) < 2 || nrow(v) < 3) {
+  # One point and one test unit per sample (mean log(value + 1) over its
+  # gene hits); see ge_abundance_per_sample().
+  v <- ge_abundance_per_sample(df, group, value_col)
+  if (is.null(v) || dplyr::n_distinct(v$grp_val) < 2 || nrow(v) < 3) {
     pipeline_log(cfg, sprintf(
       "%s abundance: insufficient data for KW — skipping", log_label
     ))
     return(invisible(NULL))
   }
   names(v)[names(v) == "grp_val"] <- group
-  # Rows are (sample, gene) hits. In patient-aware mode the labels are
-  # permuted per sample (all hits of a sample move together) and respecting
-  # patients — see R/utils_cluster_perm.R.
+  # Rows are samples, so KW / pairwise tests see independent units. In
+  # patient-aware mode the labels are permuted respecting patients — see
+  # R/utils_cluster_perm.R.
   use_cl <- cluster_tests_enabled(cfg)
   kw <- tryCatch(
     if (use_cl) kw_test(v$log_val, v[[group]], v$sample, cfg)
@@ -462,19 +521,27 @@ ge_plot_abundance_violin <- function(df, group, pal_group, file,
     pipeline_log(cfg, sprintf("%s log(%s+1) ~ %s %s = %.4g",
                               log_label, value_col, group, kw_name(kw), kw$p.value))
   }
+  # fill is mapped on the boxplot only: the significance-bracket layer below
+  # (stat_pvalue_manual) uses its own data without the group column and would
+  # otherwise inherit `fill` and fail ("Column <group> not found").
   p <- ggplot2::ggplot(v,
-        ggplot2::aes(x = .data[[group]], y = .data$log_val,
-                     fill = .data[[group]])) +
-    ggplot2::geom_boxplot(width = 0.55, outlier.shape = NA, alpha = 0.55) +
+        ggplot2::aes(x = .data[[group]], y = .data$log_val)) +
+    ggplot2::geom_boxplot(ggplot2::aes(fill = .data[[group]]),
+                          width = 0.55, outlier.shape = NA, alpha = 0.55) +
     ggplot2::geom_jitter(width = 0.12, size = 0.6, alpha = 0.3) +
     ggplot2::scale_y_continuous(expand = stats_headroom(if (is.null(kw)) 0 else 1)) +
     ggplot2::scale_fill_manual(values = pal_group) +
-    ggplot2::labs(x = pretty_var(group), y = y_label, title = title) +
+    ggplot2::labs(x = pretty_var(group), y = y_label, title = title,
+                  subtitle = sprintf(
+                    "One point per sample: mean log(%s + 1) over its gene hits; tests on samples",
+                    value_col)) +
     ggplot2::theme_classic() +
     ggplot2::theme(legend.position = "none",
                    plot.title = ggplot2::element_text(hjust = 0.5,
                                                        face = "bold",
                                                        size = 13),
+                   plot.subtitle = ggplot2::element_text(hjust = 0.5,
+                                                          size = 9),
                    text = ggplot2::element_text(size = 13))
   # KW annotation in upper-LEFT corner. Right/centre collide with the
   # pairwise significance brackets added below, which stack vertically

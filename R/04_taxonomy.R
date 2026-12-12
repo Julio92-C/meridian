@@ -45,6 +45,18 @@ group_palette <- function(levels, cfg, key = "treatment_colors") {
   pal
 }
 
+# Top-N taxa by mean % over ALL analysed samples (absence = 0, as R/05
+# ra_prepare_composition), so a taxon at 60% in one of 40 samples does not
+# outrank one at 5% in all 40. `sample_pct` is long (sample, name, pct).
+tx_top_taxa <- function(sample_pct, top_n) {
+  n_samples <- dplyr::n_distinct(sample_pct$sample)
+  sample_pct |>
+    dplyr::group_by(name) |>
+    dplyr::summarise(mean_pct = sum(pct, na.rm = TRUE) / n_samples, .groups = "drop") |>
+    dplyr::slice_max(mean_pct, n = top_n) |>
+    dplyr::pull(name)
+}
+
 run_taxonomy <- function(cleaned, cfg) {
   pipeline_log(cfg, "Taxonomy (Venn + heatmap)")
   fig_dir <- file.path(cfg$project_root, cfg$outputs$figures_dir, "taxonomy")
@@ -88,16 +100,10 @@ run_taxonomy <- function(cleaned, cfg) {
 
   # Per-(taxon, sample) count threshold. Evaluated row-by-row in long form,
   # so a taxon can be kept in samples where it crosses the threshold and
-  # dropped in samples where it does not. Mirrors the `filter(count > 5)`
-  # step in GT Bracken_VennDiagram.R; floor configurable via
-  # cfg$taxonomy$min_count_per_sample (default 5).
-  min_count <- cfg$taxonomy$min_count_per_sample %||% 5
-  n_before  <- nrow(joined)
-  joined    <- dplyr::filter(joined, count >= min_count)
-  pipeline_log(cfg, sprintf(
-    "Taxonomy: %d/%d (taxon, sample) rows kept with count >= %d",
-    nrow(joined), n_before, min_count
-  ))
+  # dropped in samples where it does not. Same rule as every community stage
+  # (community_floor): count >= N, N from taxonomy.min_count_per_sample, else
+  # filters.min_count_per_sample, else 5.
+  joined <- community_floor(joined, cfg, "taxonomy", "Taxonomy")
   if (nrow(joined) == 0) {
     pipeline_log(cfg, "Taxonomy: nothing left after count filter — skipping")
     return(invisible(NULL))
@@ -184,11 +190,7 @@ run_taxonomy <- function(cleaned, cfg) {
     dplyr::mutate(pct = count / sum(count, na.rm = TRUE) * 100) |>
     dplyr::ungroup()
 
-  top_taxa <- sample_pct |>
-    dplyr::group_by(name) |>
-    dplyr::summarise(mean_pct = mean(pct, na.rm = TRUE), .groups = "drop") |>
-    dplyr::slice_max(mean_pct, n = top_n) |>
-    dplyr::pull(name)
+  top_taxa <- tx_top_taxa(sample_pct, top_n)
 
   heat_mat <- sample_pct |>
     dplyr::filter(name %in% top_taxa) |>

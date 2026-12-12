@@ -50,6 +50,10 @@ metadata:
   controls: []
   #   - CTRL1
   #   - CTRL2
+  # Controls declared here but ALL absent from the Re-centrifuge columns are an
+  # error (usually a name mismatch). Set this to true only when the controls
+  # were already subtracted upstream, so R/02 skips the baseline on purpose.
+  controls_upstream_subtracted: false
   # Optional: compare each sample only with the controls that share its value
   # in these metadata columns, tried in order (controls need metadata rows).
   # E.g. [seq_run, batch]: a sample's own run's controls, else its batch's;
@@ -69,6 +73,12 @@ taxid_fixes_file: "Metadata/taxid_fixes.csv"
 # --------------------------------------------------------------------------- #
 filters:
   min_count_per_sample:   17        # original cleanData.R floor
+                                    # One floor for every community stage (taxonomy, shared
+                                    # fraction, taxa tree, relative abundance, alpha, beta,
+                                    # taxa DA): a taxon is kept in a sample only with
+                                    # count >= N reads. A stage block can override it with its
+                                    # own `min_count_per_sample`; unset everywhere = 5.
+                                    # (The network stage has its own thresholds.)
   min_count_for_species:  500       # species count bar chart cutoff
   min_prevalence_aldex:   2         # ALDEx2 low-prevalence filter
 
@@ -92,6 +102,27 @@ stages:
   network:                true
   report:                 true
   panels:                 true      # publication panels + supplementary XLSX
+
+# --------------------------------------------------------------------------- #
+# Community stages: rank and equal-depth options (all optional).              #
+# --------------------------------------------------------------------------- #
+# taxa_filter:
+#   rank: ["S"]               # default: species only, in every community stage. The count
+#                             # column is a cumulative clade count, so without a rank filter
+#                             # a read counted at a species is counted again at its genus,
+#                             # family ... rows. `all` keeps every rank (v1.3 behaviour);
+#                             # any other list keeps those Kraken2 rank codes.
+#   min_sample_reads: 0       # drop samples with fewer reads than this at that rank
+# alpha_diversity:
+#   rarefy_depth: ~           # null (default) = off; an integer = rarefy to that many reads;
+#                             # "min" = the smallest sample depth. Writes
+#                             # alpha_diversity_rarefied.csv and the same tests / figures
+#                             # (figures/alpha_diversity/rarefied/), alongside the unchanged
+#                             # unrarefied outputs. Samples below the depth are left out.
+#   rarefy_iterations: 100    # indices are averaged over this many rarefactions
+#                             # (seeded with stats.cluster_seed)
+#   species_rank_only: ~      # DEPRECATED: species rank is the default; false keeps all
+#                             # ranks for alpha diversity only (prefer taxa_filter.rank: all)
 
 # --------------------------------------------------------------------------- #
 # Shared fraction of species between groups (R/04_shared_fraction.R) and the  #
@@ -139,6 +170,24 @@ stats:
   # unchanged.
   random_effect_tests: false
   # cluster_permutations: 9999      # defaults to permanova_permutations
+
+# --------------------------------------------------------------------------- #
+# Differential abundance (R/08, ALDEx2). Every key is optional.               #
+# --------------------------------------------------------------------------- #
+# differential_abundance:
+#   paired: false             # false (default) = unpaired Welch/Wilcoxon, as before.
+#                             # true = ALDEx2 paired t / signed-rank test on patient pairs.
+#                             # Only for a within-cluster design: needs stats.random_effect_tests
+#                             # true, metadata.random_effect set, a group that varies within
+#                             # patients, and exactly 2 groups (more groups, a between design
+#                             # or a glm `design:` stop with an error naming this key). Units
+#                             # are ordered by patient; patients lacking one of the two groups
+#                             # are dropped (logged); < 3 complete pairs is an error. The
+#                             # violin brackets keep the patient-permutation test either way.
+#   # design: "~ group + age"   # optional aldex.glm formula (replaces the pairwise path). In
+#                             # patient-aware mode every extra variable (here `age`) is carried
+#                             # into the pooled metadata and must be constant within a patient
+#                             # (patient x group unit); otherwise the run stops naming it.
 
 # --------------------------------------------------------------------------- #
 # Relative-abundance figures (R/05). Every key is optional; the values shown   #

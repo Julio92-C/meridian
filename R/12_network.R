@@ -191,19 +191,30 @@ run_network <- function(cleaned, cfg) {
 # Tripartite network
 # ============================================================================
 
+# Sample → taxon edges weighted by the taxon's Bracken read count.
+# cleaned$merged repeats a taxon's sampleCount once per gene hit, so collapse
+# to one row per (sample, name, sampleCount) first; summing over the gene rows
+# would multiply the count by the number of hits (issue #3). Distinct counts
+# under one cleaned name (several raw taxa folded together) still add up.
+.network_sample_taxon_edges <- function(df) {
+  df |>
+    dplyr::distinct(.data$sample, .data$name, .data$sampleCount) |>
+    dplyr::transmute(from = .data$sample, to = .data$name,
+                     weight = .data$sampleCount) |>
+    dplyr::group_by(.data$from, .data$to) |>
+    dplyr::summarise(weight = sum(.data$weight, na.rm = TRUE),
+                     .groups = "drop")
+}
+
 .network_build_tripartite <- function(df, group, ncfg, fig_dir, ds_dir, cfg) {
   df <- clean_taxa_names(df, cfg)
   if (nrow(df) == 0) {
     pipeline_log(cfg, "Network: no rows after clean_taxa_names — tripartite skipped")
     return(invisible(NULL))
   }
-  # Edge list: sample → taxa (weighted by Σ sampleCount), taxa → gene (binary)
-  e_st <- df |>
-    dplyr::transmute(from = .data$sample, to = .data$name,
-                     weight = .data$sampleCount) |>
-    dplyr::group_by(.data$from, .data$to) |>
-    dplyr::summarise(weight = sum(.data$weight, na.rm = TRUE),
-                     .groups = "drop")
+  # Edge list: sample → taxa (weighted by the taxon's Bracken read count),
+  # taxa → gene (binary).
+  e_st <- .network_sample_taxon_edges(df)
   e_tg <- df |>
     dplyr::distinct(.data$name, .data$GENE) |>
     dplyr::transmute(from = .data$name, to = .data$GENE, weight = 1)
@@ -386,8 +397,10 @@ run_network <- function(cleaned, cfg) {
 
 .network_sample_clusters <- function(df, k, method) {
   if (!requireNamespace("vegan", quietly = TRUE)) return(integer(0))
+  # One Bracken count per (sample, taxon): cleaned$merged repeats it per
+  # gene hit, which would weight taxa by their gene count (issue #3).
   mat <- df |>
-    dplyr::select(.data$sample, .data$name, .data$sampleCount) |>
+    dplyr::distinct(.data$sample, .data$name, .data$sampleCount) |>
     dplyr::group_by(.data$sample, .data$name) |>
     dplyr::summarise(sampleCount = sum(.data$sampleCount, na.rm = TRUE),
                      .groups = "drop") |>
@@ -629,15 +642,24 @@ run_network <- function(cleaned, cfg) {
 
   if (!isFALSE(chord_cfg$per_group %||% TRUE) && !is.null(group) &&
       group %in% colnames(df)) {
+    # Slugs come from every level of the full table (so chord and sankey agree
+    # and a filtered-out level cannot shift the others), unique, and never
+    # "overall"; file_index.csv maps level -> file for the report and panels.
+    slugs <- level_slugs(df_all[[group]])
+    idx <- list()
     for (lvl in sort(unique(df[[group]]))) {
       sub <- dplyr::filter(df, .data[[group]] == lvl)
       if (nrow(sub) == 0) next
-      safe <- gsub("[^A-Za-z0-9_-]+", "_", lvl)
+      safe <- slugs[[lvl]]
+      idx[[length(idx) + 1]] <- data.frame(kind = "chord", label = lvl, slug = safe,
+                                           file = sprintf("chord_%s.png", safe),
+                                           stringsAsFactors = FALSE)
       .network_render_chord(
         sub, file.path(fig_dir, sprintf("chord_%s.png", safe)),
         palette_name, start_degree
       )
     }
+    if (length(idx) > 0) file_index_write(ds_dir, do.call(rbind, idx))
   }
 }
 
@@ -772,7 +794,11 @@ run_network <- function(cleaned, cfg) {
   rank_by    <- scfg$rank_by             %||% "prevalence_x_abundance"
   if ((min_prev > 0 || is.finite(top_n_gene)) && nrow(df) > 0) {
     total_samples <- dplyr::n_distinct(df$sample)
+    # sampleCount is repeated per gene hit: count it once per
+    # (GENE, sample, taxon) so repeat hits do not inflate abundance.
     gene_stats <- df |>
+      dplyr::distinct(.data$GENE, .data$sample, .data$name,
+                      .data$sampleCount) |>
       dplyr::group_by(.data$GENE) |>
       dplyr::summarise(
         prevalence = dplyr::n_distinct(.data$sample) /
@@ -821,7 +847,9 @@ run_network <- function(cleaned, cfg) {
       dplyr::summarise(prevalence = dplyr::n_distinct(.data$sample) /
                                     max(n_total, 1L),
                        .groups    = "drop")
+    # one Bracken count per (sample, taxon), not per gene row
     sample_stats <- df |>
+      dplyr::distinct(.data$sample, .data$name, .data$sampleCount) |>
       dplyr::left_join(taxon_prev, by = "name") |>
       dplyr::group_by(.data$sample) |>
       dplyr::summarise(
@@ -880,14 +908,23 @@ run_network <- function(cleaned, cfg) {
 
   if (!isFALSE(scfg$per_group %||% TRUE) && !is.null(group) &&
       group %in% colnames(df)) {
+    # Slugs come from every level of the full table (so chord and sankey agree
+    # and a filtered-out level cannot shift the others), unique, and never
+    # "overall"; file_index.csv maps level -> file for the report and panels.
+    slugs <- level_slugs(df_all[[group]])
+    idx <- list()
     for (lvl in sort(unique(df[[group]]))) {
       sub <- dplyr::filter(df, .data[[group]] == lvl)
       if (nrow(sub) == 0) next
-      safe <- gsub("[^A-Za-z0-9_-]+", "_", lvl)
+      safe <- slugs[[lvl]]
+      idx[[length(idx) + 1]] <- data.frame(kind = "sankey", label = lvl, slug = safe,
+                                           file = sprintf("sankey_%s.html", safe),
+                                           stringsAsFactors = FALSE)
       .network_render_sankey(
         sub, file.path(fig_dir, sprintf("sankey_%s.html", safe)), scfg
       )
     }
+    if (length(idx) > 0) file_index_write(ds_dir, do.call(rbind, idx))
   }
 }
 
@@ -1212,6 +1249,15 @@ run_network <- function(cleaned, cfg) {
     )
     for (src in cat_sources) {
       f <- file.path(ds_root, src$path)
+      # Only this run's output: a file left by an earlier run of a stage that
+      # is disabled or failed now must not enter the Mantel comparison (#6).
+      if (exists("stage_ran", mode = "function") && !stage_ran(cfg, tolower(src$label))) {
+        pipeline_log(cfg, sprintf(
+          "Mantel %s: the %s stage did not run in this run — domain skipped",
+          src$label, tolower(src$label)
+        ))
+        next
+      }
       if (!file.exists(f)) {
         pipeline_log(cfg, sprintf(
           "Mantel %s: %s not found — domain skipped (run R/09-11 first)",

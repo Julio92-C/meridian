@@ -13,7 +13,7 @@
 #   venn_drug_classes.png         Drug classes shared across groups
 #   alpha_<metric>_violin.png     Violin + boxplot + KW annotation
 #   alpha_<metric>_bar.png        Per-sample bar plot faceted by group
-#   arg_abundance_violin.png      Per-(sample,gene) log(TPM+1) by group + KW
+#   arg_abundance_violin.png      Per-sample mean log(TPM+1) by group + KW
 #   pcoa.png                      ARG-profile PCoA, ellipses, PERMANOVA/PERMDISP
 #   pheatmap_genes.png            Gene × sample, min-max scaled, DRUG sidebar
 #   pheatmap_drug_classes.png     Drug-class × sample, min-max scaled
@@ -94,7 +94,10 @@ run_resistome <- function(cleaned, cfg) {
 
   # ---- (1) Alpha diversity on gene-level TPM ---------------------------
   alpha_metric <- rcfg$alpha_metric %||% "richness"
-  alpha <- ge_compute_alpha(card, group)
+  # Analysed samples with no hit in this database count as richness 0 /
+  # Shannon 0 (not dropped), so the KW tests see the whole cohort.
+  alpha <- ge_compute_alpha(card, group,
+                            samples = ge_analysed_samples(cleaned, cfg, group))
   readr::write_csv(alpha, file.path(ds_dir, "alpha_diversity.csv"))
 
   # Pre-pass: compute both per-metric KW p-values BEFORE rendering so we
@@ -412,6 +415,12 @@ run_resistome <- function(cleaned, cfg) {
       dplyr::group_by(.data$sample, .data[[group]]) |>
       dplyr::summarise(count = sum(.data$count, na.rm = TRUE),
                        .groups = "drop")
+    # Analysed samples without this organism have count 0, not "missing".
+    analysed <- dplyr::distinct(noncon, .data$sample, .data[[group]]) |>
+      dplyr::filter(!is.na(.data[[group]]))
+    per_sample <- analysed |>
+      dplyr::left_join(per_sample, by = c("sample", group)) |>
+      dplyr::mutate(count = dplyr::coalesce(.data$count, 0))
 
     kw <- if (dplyr::n_distinct(per_sample[[group]]) >= 2) {
       tryCatch(

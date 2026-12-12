@@ -567,11 +567,11 @@ run_panels <- function(cfg) {
 # of cfg$metadata$group_cols[[1]] (controls excluded — sourced from
 # cfg_group_levels() in R/14_manifest.R). Each expanded entry inherits the
 # original kind / domain / composite block and gets a `group:` filter equal
-# to the sanitised level name. Sanitisation must match the convention used
-# when writing the underlying PNG — R/12_network.R::.network_build_chord
-# does `gsub("[^A-Za-z0-9_-]+", "_", lvl)`, so we apply the same here so
-# the filter matches the figures_index `group` field (which is derived from
-# the filename by R/14).
+# to the file slug of the level. The slug is looked up in the network stage's
+# <datasets>/network/file_index.csv (level -> file, written by
+# R/12_network.R with name_slugs(), unique per level), so it matches the
+# figures_index `group` field (derived from the filename by R/14); with no
+# index (older run) the same helper is applied to the configured levels.
 #
 # If no levels are resolvable (missing metadata, empty group column), the
 # `per_group` entry is dropped silently — the slot's `required` semantics
@@ -591,9 +591,11 @@ run_panels <- function(cfg) {
       }
       p$per_group <- NULL
       p$tag       <- NULL  # let the resolver auto-assign LETTERS in order
+      net_index <- file_index_read(file.path(cfg$project_root, cfg$outputs$datasets_dir, "network"))
+      idx_kind  <- if (identical(p$kind, "sankey")) "sankey" else "chord"
       for (lvl in levels) {
         slot_p       <- p
-        slot_p$group <- gsub("[^A-Za-z0-9_-]+", "_", lvl)
+        slot_p$group <- file_index_slug(net_index, idx_kind, lvl, levels)
         out[[length(out) + 1]] <- slot_p
       }
       expanded <- expanded + length(levels)

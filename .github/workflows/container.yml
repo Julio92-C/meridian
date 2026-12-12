@@ -1,17 +1,22 @@
 name: container
 
-# Builds the MERIDIAN analysis-layer image.
-#  - Pull requests touching the container files  -> BUILD ONLY (validation, no push).
-#  - Pushing a v* tag                            -> build AND push to ghcr.io.
-#  - Manual dispatch                             -> build; push only if 'push' input is true.
+# Builds the MERIDIAN analysis-layer image, TESTS it, and only then (v* tags) pushes it.
+#  - Every push to main / release/**, every pull request, every v* tag:
+#      build the image, read-only smoke test, the testthat suite and an end-to-end
+#      run of the committed fixture (tests/fixtures/chicken_batch1), all INSIDE the
+#      built image (it already has every R dependency, so no second renv restore).
+#  - Pushing a v* tag  -> then push to ghcr.io (second job, which needs the first).
+#  - Manual dispatch   -> same checks; push only if the 'push' input is true.
+#
+# Third-party actions are pinned to full commit SHAs (the tag is in the trailing
+# comment); bump them deliberately. Only the push job holds packages: write.
 on:
+  # No paths filter: R code changes must run the tests too, not only container files.
   pull_request:
-    paths:
-      - Dockerfile
-      - .dockerignore
-      - renv.lock
-      - .github/workflows/container.yml
   push:
+    branches:
+      - main
+      - 'release/**'
     tags:
       - 'v*'
   workflow_dispatch:
@@ -20,6 +25,11 @@ on:
         description: Push image to ghcr.io
         type: boolean
         default: false
+
+# Least privilege by default; the push job below is the only one that can write
+# packages.
+permissions:
+  contents: read
 
 concurrency:
   group: container-${{ github.ref }}
@@ -30,10 +40,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # The Bioconductor base + ~283-package renv restore is large; reclaim
       # runner disk so the build does not run out of space (~20 GB freed).
@@ -42,40 +51,27 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Decide whether to push
-        id: gate
+      - name: Free disk space
         run: |
-          if [ "${{ github.event_name }}" = "push" ] || \
-             { [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.push }}" = "true" ]; }; then
-            echo "push=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "push=false" >> "$GITHUB_OUTPUT"
-          fi
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
 
-      - name: Log in to ghcr.io
-        if: steps.gate.outputs.push == 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Image metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/meridian
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern=v{{version}}
             type=ref,event=pr
+            type=ref,event=branch
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build image (load into local docker)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           load: true
@@ -96,9 +92,93 @@ jobs:
             --entrypoint Rscript "$IMG" \
             -e "cat('libPaths:', .libPaths(), sep='\n'); library(ALDEx2); cat('READONLY OK\n')"
 
-      - name: Push to ghcr.io (tags / dispatch only)
-        if: steps.gate.outputs.push == 'true'
+      # The unit tests and the golden-value tests (tests/testthat/test-golden-chicken.R)
+      # run in the image users get, on a read-only rootfs like the smoke test. testthat
+      # is a test-only layer of the Dockerfile. /tmp is exec (tests source R code and
+      # write only to tempdir()).
+      - name: Test suite (testthat) in the image
         run: |
-          printf '%s\n' "${{ steps.meta.outputs.tags }}" | while read -r t; do
-            [ -n "$t" ] && echo "pushing $t" && docker push "$t"
-          done
+          IMG=$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -n1)
+          docker run --rm --read-only --tmpfs /tmp:exec -e HOME=/tmp \
+            -w /opt/meridian --entrypoint Rscript "$IMG" \
+            -e 'testthat::test_dir("tests/testthat", stop_on_failure = TRUE)'
+
+      # End to end: run the committed fixture the way a user runs a study. The image
+      # stays read-only; a bind-mounted copy of the fixture is the writable project
+      # root (MERIDIAN_PROJECT_ROOT overrides the config's repo-relative path, as
+      # meridian.sh does) and /tmp holds the Quarto working copy. Outputs land in
+      # <project_root>/test_run/Reports/.
+      - name: End-to-end run of the chicken_batch1 fixture
+        run: |
+          set -euo pipefail
+          IMG=$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -n1)
+          STUDY="$RUNNER_TEMP/study"
+          rm -rf "$STUDY"; mkdir -p "$STUDY"
+          cp -a tests/fixtures/chicken_batch1/. "$STUDY/"
+          chmod -R a+rwX "$STUDY"   # the container user need not match the runner user
+          docker run --rm --read-only --tmpfs /tmp:exec -e HOME=/tmp \
+            -e MERIDIAN_PROJECT_ROOT=/data -v "$STUDY:/data" \
+            -w /opt/meridian --entrypoint Rscript "$IMG" \
+            run_pipeline.R tests/fixtures/chicken_batch1/config.yaml
+          echo "pipeline exit status: 0"
+          REP="$STUDY/test_run/Reports"
+          # A failed stage is logged and the run carries on (exit 0), so the error
+          # file is the real failure signal.
+          if [ -s "$REP/stage_errors.csv" ]; then
+            echo "::error::stage errors recorded:"; cat "$REP/stage_errors.csv"; exit 1
+          fi
+          [ -f "$REP/pipeline_report.html" ] || { echo "::error::pipeline_report.html missing"; exit 1; }
+          SIZE=$(stat -c %s "$REP/pipeline_report.html")
+          echo "pipeline_report.html: $SIZE bytes"
+          [ "$SIZE" -gt 1000000 ] || { echo "::error::pipeline_report.html is under 1 MB"; exit 1; }
+          [ -s "$REP/manifest.json" ] || { echo "::error::manifest.json missing or empty"; exit 1; }
+          echo "fixture run OK"
+
+      - name: Fixture run log (on failure)
+        if: failure()
+        run: tail -n 100 "$RUNNER_TEMP/study/test_run/Reports/pipeline.log" || true
+
+  # Push only for v* tags and manual dispatch with push=true, and only when the
+  # build job (smoke test + testthat + fixture run) passed: needs: gates it. It
+  # rebuilds from the layer cache the build job just filled, so the pushed image
+  # is the one that passed, and this is the only job with packages: write.
+  push:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.push)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/meridian
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+            type=ref,event=pr
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - name: Build and push to ghcr.io
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

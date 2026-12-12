@@ -64,28 +64,29 @@ test_that("Others is always #BDBDBD and taxa never use it", {
 if (!exists("pipeline_log", envir = globalenv()))
   assign("pipeline_log", function(cfg, msg) invisible(NULL), envir = globalenv())
 
-test_that("all-NA tax_rank (blank lvl_type) keeps every row", {
+test_that("unknown rank (NA / blank) is dropped by default and kept under rank: all", {
   d <- data.frame(name = c("a", "b", "c"), count = 1:3, tax_rank = NA_character_)
-  expect_equal(nrow(ra_filter_species_rank(d, list())), 3)
+  expect_equal(nrow(ra_filter_species_rank(d, list())), 0)
   d$tax_rank <- ""
-  expect_equal(nrow(ra_filter_species_rank(d, list())), 3)
+  expect_equal(nrow(ra_filter_species_rank(d, list())), 0)
+  expect_equal(nrow(ra_filter_species_rank(d, list(taxa_filter = list(rank = "all")))), 3)
 })
 
-test_that("mixed S / S1 / NA keeps S and NA, drops S1", {
+test_that("mixed S / S1 / NA keeps S only", {
   d <- data.frame(name = c("sp", "strain", "unk", "genus"), count = 1:4,
                   tax_rank = c("S", "S1", NA, "G"))
   out <- ra_filter_species_rank(d, list())
-  expect_equal(out$name, c("sp", "unk"))
+  expect_equal(out$name, "sp")
 })
 
-test_that("a taxid missing from kraken2 (NA rank) is kept after the R/02 join", {
+test_that("a taxid missing from kraken2 (NA rank) is dropped after the R/02 join", {
   # mimic R/02: left join of rcf rows onto a kraken2 rank lookup
   rcf <- data.frame(taxid = c(1, 2, 3), name = c("a", "b", "c"), count = 1:3)
   k2  <- data.frame(taxid = c(1, 2), tax_rank = c("S", "S1"))
   d <- dplyr::left_join(rcf, k2, by = "taxid")
   expect_true(is.na(d$tax_rank[d$taxid == 3]))
   out <- ra_filter_species_rank(d, list())
-  expect_equal(out$name, c("a", "c"))
+  expect_equal(out$name, "a")
 })
 
 test_that("missing tax_rank column leaves the table untouched", {
