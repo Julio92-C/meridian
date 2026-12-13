@@ -1485,8 +1485,7 @@ run_network <- function(cleaned, cfg) {
   }
 
   sid  <- cfg$metadata$sample_id_col
-  meta <- readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
-                          show_col_types = FALSE)
+  meta <- read_metadata(cfg)
   per_sample <- dplyr::inner_join(per_sample,
                                    meta[, c(sid, group)],
                                    by = c("sample" = sid))
@@ -1499,7 +1498,7 @@ run_network <- function(cleaned, cfg) {
     if (cluster_tests_enabled(cfg)) {
       kw_test(per_sample$mobile_pct, per_sample[[group]], per_sample$sample, cfg)
     } else {
-      kruskal.test(stats::reformulate(group, "mobile_pct"), data = per_sample)
+      kruskal.test(group_formula(group, "mobile_pct"), data = per_sample)
     },
     error = function(e) NULL
   )

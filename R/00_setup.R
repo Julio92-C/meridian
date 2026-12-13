@@ -1,6 +1,10 @@
 # 00_setup.R — load libraries, resolve paths, helper utilities.
 # Sourced first by run_pipeline.R; all other R/ modules assume these are loaded.
 
+# The release version: the one place it is set (manifest.json, NEWS.md and the
+# README badge must agree; tests/testthat/test-manifest.R checks NEWS.md).
+MERIDIAN_VERSION <- "1.4.1"
+
 suppressPackageStartupMessages({
   library(yaml)
   library(readr)
@@ -18,6 +22,29 @@ resolve_path <- function(cfg, key) {
   path <- cfg$inputs[[key]]
   if (is.null(path)) path <- cfg$outputs[[key]]
   file.path(cfg$project_root, path)
+}
+
+#' Read the study metadata (cfg$metadata$file). The sample ID, group and
+#' random-effect columns are read as text, never type-guessed: IDs such as
+#' "001" or "1e5" and levels such as "01" must match the sample names in the
+#' input tables exactly. Other columns are guessed as before (numeric
+#' covariates stay numeric). Every stage reads the metadata through this.
+read_metadata <- function(cfg, path = file.path(cfg$project_root, cfg$metadata$file)) {
+  text_cols <- unique(as.character(unlist(c(cfg$metadata$sample_id_col, cfg$metadata$group_cols,
+                                            cfg$metadata$random_effect))))
+  ct <- do.call(readr::cols, c(stats::setNames(rep(list(readr::col_character()), length(text_cols)), text_cols),
+                               list(.default = readr::col_guess())))
+  readr::read_csv(path, col_types = ct, show_col_types = FALSE, progress = FALSE)
+}
+
+#' Formula `response ~ group` (or `~ group`) for a metadata column name, which
+#' may be non-syntactic ("Age band", "Immunodeficiency-diagnosis"): the name
+#' is backquoted, so it parses and finds the column. `env` is the caller's frame,
+#' as reformulate() would use, so a response such as a local distance object
+#' (adonis2's `d`) resolves there.
+group_formula <- function(group, response = NULL, env = parent.frame()) {
+  stats::reformulate(sprintf("`%s`", gsub("`", "", group, fixed = TRUE)),
+                     response = response, env = env)
 }
 
 #' Log a step to both stdout and the run log file.

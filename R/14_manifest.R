@@ -88,7 +88,10 @@ rel_to_project_root <- function(cfg, abs_path) {
   if (is.null(abs_path)) return(NULL)
   root <- normalizePath(cfg$project_root, winslash = "/", mustWork = FALSE)
   ap   <- normalizePath(abs_path,         winslash = "/", mustWork = FALSE)
-  out  <- sub(paste0("^", root, "/?"), "", ap)
+  # Plain prefix test, not a regex: a project root such as "Study (2026)" or
+  # "run+1" must not be read as a pattern. Only a whole path component matches.
+  out <- ifelse(ap == root, "",
+                ifelse(startsWith(ap, paste0(root, "/")), substring(ap, nchar(root) + 2L), ap))
   gsub("\\\\", "/", out)
 }
 
@@ -169,6 +172,24 @@ git_short_sha <- function(repo_root) {
     error = function(e) NA_character_
   ))
   if (length(out) == 0 || any(is.na(out))) NA_character_ else out[[1]]
+}
+
+# The manifest's `pipeline` block. `version` is the MERIDIAN release
+# (MERIDIAN_VERSION, R/00_setup.R), so it is filled in the container too, which
+# has no .git; `commit` is the git short SHA when the run comes from a checkout
+# (NA otherwise); `image` is the container image reference when the launcher
+# passes it in MERIDIAN_IMAGE (NA otherwise).
+manifest_pipeline_info <- function(repo_root = NULL, started = NULL, finished = NULL) {
+  image <- Sys.getenv("MERIDIAN_IMAGE", unset = "")
+  list(
+    name            = "MERIDIAN",
+    repo            = "https://github.com/Julio92-C/meridian",
+    version         = get0("MERIDIAN_VERSION", ifnotfound = NA_character_),
+    commit          = git_short_sha(repo_root),
+    image           = if (nzchar(image)) image else NA_character_,
+    run_started_at  = iso8601(started),
+    run_finished_at = iso8601(finished %||% Sys.time())
+  )
 }
 
 # Stage status: "complete" if stage_times has an entry OR the stage's primary
@@ -942,7 +963,7 @@ cfg_group_levels <- function(cfg) {
   meta_path <- file.path(cfg$project_root, cfg$metadata$file)
   if (!file.exists(meta_path)) return(character(0))
   meta <- tryCatch(
-    readr::read_csv(meta_path, show_col_types = FALSE, progress = FALSE),
+    read_metadata(cfg, meta_path),
     error = function(e) NULL
   )
   if (is.null(meta)) return(character(0))
@@ -972,7 +993,7 @@ write_manifest <- function(cfg,
 
   meta_path <- file.path(cfg$project_root, cfg$metadata$file)
   meta <- tryCatch(
-    readr::read_csv(meta_path, show_col_types = FALSE, progress = FALSE),
+    read_metadata(cfg, meta_path),
     error = function(e) NULL
   )
   sid_col  <- cfg$metadata$sample_id_col
@@ -980,7 +1001,7 @@ write_manifest <- function(cfg,
   n_samples <- if (!is.null(meta)) sum(!meta[[sid_col]] %in% controls) else NA_integer_
 
   manifest <- list(
-    manifest_version = "1.3",   # 1.3: shared_fraction + taxa_tree kinds (metaomics-scribe MANIFEST_SCHEMA)
+    manifest_version = "1.4",   # 1.4: pipeline.version = release, + commit/image; 1.3: shared_fraction + taxa_tree kinds
     study = list(
       id                = cfg$study$id,
       name              = cfg$study$name,
@@ -1006,13 +1027,7 @@ write_manifest <- function(cfg,
       log_file     = cfg$outputs$log_file
     ),
     stages = build_stages_index(cfg, stage_times),
-    pipeline = list(
-      name             = "Metagenomics_pipeline_automation",
-      repo             = "https://github.com/Julio92-C/Metagenomics_pipeline_automation",
-      version          = git_short_sha(pipeline_repo_root),
-      run_started_at   = iso8601(pipeline_start),
-      run_finished_at  = iso8601(pipeline_end %||% Sys.time())
-    )
+    pipeline = manifest_pipeline_info(pipeline_repo_root, pipeline_start, pipeline_end)
   )
 
   out_dir  <- file.path(cfg$project_root, dirname(cfg$outputs$report_html))

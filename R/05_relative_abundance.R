@@ -366,7 +366,7 @@ ra_render_stacked_bar <- function(df_in, facet_by, ra_cfg, cfg,
     ) +
     ggplot2::guides(fill = ggplot2::guide_legend(ncol = 1))
   if (!is.null(facet_by)) {
-    p <- p + ggplot2::facet_wrap(stats::as.formula(paste("~", facet_by)),
+    p <- p + ggplot2::facet_wrap(ggplot2::vars(.data[[facet_by]]),
                                  scales = "free_x", nrow = 1)
   }
   n_samples <- length(unique(df_pct$sample))
@@ -385,6 +385,27 @@ ra_render_stacked_bar <- function(df_in, facet_by, ra_cfg, cfg,
 # `taxa_filter.rank: all`.
 ra_filter_species_rank <- function(raw_nc, cfg) {
   community_rank_filter(raw_nc, cfg, "Relative abundance")
+}
+
+# Attach the group column to a (sample, ...) table. Samples whose metadata row
+# has no level for it (NA or blank) are dropped and counted in the log: they
+# are not a group of their own.
+ra_join_group <- function(df, meta, sid, group, cfg, log = TRUE) {
+  m <- meta[, c(sid, group)]
+  g <- as.character(m[[group]])
+  bad <- is.na(g) | !nzchar(trimws(g))
+  dropped <- intersect(as.character(m[[sid]][bad]), as.character(df$sample))
+  if (log && length(dropped) > 0)
+    pipeline_log(cfg, sprintf("Relative abundance: %d sample(s) without a %s level left out",
+                              length(dropped), group))
+  dplyr::inner_join(df, m[!bad, , drop = FALSE], by = stats::setNames(sid, "sample"))
+}
+
+# Levels of `group` among the analysed samples (`samples`, taken before the
+# count floor), without NA / blank.
+ra_analysed_groups <- function(meta, sid, group, samples) {
+  g <- as.character(meta[[group]][as.character(meta[[sid]]) %in% samples])
+  sort(unique(g[!is.na(g) & nzchar(trimws(g))]))
 }
 
 run_relative_abundance <- function(cleaned, cfg) {
@@ -410,6 +431,7 @@ run_relative_abundance <- function(cleaned, cfg) {
   # relative_abundance.min_count_per_sample, else filters.min_count_per_sample, else 5.
   ra_cfg <- cfg$relative_abundance %||% list()
   df <- dplyr::filter(df, !is.na(name))
+  samples_in <- unique(as.character(df$sample))   # before the floor (section 7)
   df <- community_floor(df, cfg, "relative_abundance", "Relative abundance")
   if (nrow(df) == 0) {
     pipeline_log(cfg, "Relative abundance: nothing left after count filter — skipping")
@@ -421,14 +443,12 @@ run_relative_abundance <- function(cleaned, cfg) {
   facet_by <- ra_cfg$facet_by %||% cfg$metadata$group_cols[[1]]
   sid  <- cfg$metadata$sample_id_col
   meta <- tryCatch(
-    readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
-                    show_col_types = FALSE),
+    read_metadata(cfg),
     error = function(e) NULL
   )
   if (!is.null(facet_by) && nzchar(facet_by)) {
     if (!is.null(meta) && facet_by %in% colnames(meta)) {
-      df <- dplyr::inner_join(df, meta[, c(sid, facet_by)],
-                              by = c("sample" = sid))
+      df <- ra_join_group(df, meta, sid, facet_by, cfg)
     } else {
       pipeline_log(cfg, sprintf(
         "Relative abundance: facet column '%s' not in metadata — single panel",
@@ -808,10 +828,17 @@ run_relative_abundance <- function(cleaned, cfg) {
   # group ("unique") and species observed in every group ("shared"). Both
   # are derived from `df` (post-clean, post-count-filter, post-metadata
   # join) before the Others collapse. Skipped when no facet column.
+  # Every group with analysed samples counts, also one the floor emptied (it
+  # has no species, so nothing is "shared by all groups").
   if (!is.null(facet_by) && facet_by %in% colnames(df)) {
-    group_species <- split(as.character(df$name), as.character(df[[facet_by]]))
-    group_species <- lapply(group_species, unique)
-    all_groups    <- names(group_species)
+    all_groups <- ra_analysed_groups(meta, sid, facet_by, samples_in)
+    group_species <- lapply(stats::setNames(all_groups, all_groups), function(g)
+      unique(as.character(df$name[as.character(df[[facet_by]]) == g])))
+    empty <- all_groups[lengths(group_species) == 0]
+    if (length(empty) > 0)
+      pipeline_log(cfg, sprintf(
+        "Relative abundance: group(s) with no species after the floor: %s — no species is shared by all groups",
+        paste(empty, collapse = ", ")))
     if (length(all_groups) >= 2) {
       freq           <- table(unlist(group_species))
       unique_species <- names(freq[freq == 1])
@@ -857,18 +884,14 @@ run_relative_abundance <- function(cleaned, cfg) {
     raw <- dplyr::filter(df_species, !is.na(.data$genus), nzchar(.data$genus))
 
     meta_g <- tryCatch(
-      readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
-                       show_col_types = FALSE),
+      read_metadata(cfg),
       error = function(e) NULL
     )
     has_group <- !is.null(facet_by) && !is.null(meta_g) &&
                  facet_by %in% colnames(meta_g)
     if (has_group) {
-      raw <- dplyr::inner_join(
-        raw,
-        meta_g[, c(cfg$metadata$sample_id_col, facet_by)],
-        by = c("sample" = cfg$metadata$sample_id_col)
-      )
+      raw <- ra_join_group(raw, meta_g, cfg$metadata$sample_id_col, facet_by, cfg,
+                           log = FALSE)
     }
 
     # Clustering both axes needs >= 2 genera AND >= 2 samples: a single sample

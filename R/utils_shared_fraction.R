@@ -207,28 +207,38 @@ sf_linkage <- function(long, levels, species, group_of, min_shared = 1,
 
 # Permutation test for one linkage variable: shuffle the variable's levels
 # among samples within each group and compare each edge weight (and the total)
-# with the null. Returns edges with p_perm and a global p.
+# with the null. Returns edges with p_perm, p_adj (BH across the variable's
+# edges) and a global p.
+# - Unless keep_na = TRUE (NA is then a level of its own), samples with an NA
+#   level are left out of the observed linkage, so they are left out of the
+#   shuffle too: otherwise NA labels move onto other samples and every
+#   permutation drops a different sample set.
+# - The seed is applied with .cp_with_seed() (R/utils_cluster_perm.R), so the
+#   caller's random stream is left as it was.
 sf_linkage_test <- function(long, levels, species, group_of, link, n_perm = 999,
-                            seed = 20261005L, ...) {
+                            seed = 20261005L, keep_na = FALSE, ...) {
   if (is.null(link$edges) || nrow(link$edges) == 0) return(link)
-  set.seed(seed)
   key <- paste(link$edges$from_id, link$edges$to_id)
   obs <- link$edges$shared; obs_tot <- sum(obs)
   ge <- numeric(length(obs)); ge_tot <- 0
+  if (!isTRUE(keep_na)) levels <- levels[!is.na(levels)]
   smp <- names(levels)
-  for (b in seq_len(n_perm)) {
-    perm <- levels
-    for (g in unique(group_of[smp])) {
-      idx <- smp[group_of[smp] == g]
-      perm[idx] <- sample(levels[idx])
+  .cp_with_seed(seed, {
+    for (b in seq_len(n_perm)) {
+      perm <- levels
+      for (g in unique(group_of[smp])) {
+        idx <- smp[group_of[smp] == g]
+        perm[idx] <- levels[idx][sample.int(length(idx))]
+      }
+      pl <- sf_linkage(long, perm, species, group_of, min_shared = 0, keep_na = keep_na, ...)
+      k <- if (is.null(pl$edges)) numeric(0) else stats::setNames(pl$edges$shared, paste(pl$edges$from_id, pl$edges$to_id))
+      kb <- ifelse(is.na(k[key]), 0, k[key])
+      ge <- ge + (kb >= obs)
+      ge_tot <- ge_tot + (sum(kb) >= obs_tot)
     }
-    pl <- sf_linkage(long, perm, species, group_of, min_shared = 0, ...)
-    k <- if (is.null(pl$edges)) numeric(0) else stats::setNames(pl$edges$shared, paste(pl$edges$from_id, pl$edges$to_id))
-    kb <- ifelse(is.na(k[key]), 0, k[key])
-    ge <- ge + (kb >= obs)
-    ge_tot <- ge_tot + (sum(kb) >= obs_tot)
-  }
+  })
   link$edges$p_perm <- (ge + 1) / (n_perm + 1)
+  link$edges$p_adj  <- stats::p.adjust(link$edges$p_perm, method = "BH")
   link$p_global <- (ge_tot + 1) / (n_perm + 1)
   link
 }
@@ -338,4 +348,15 @@ sf_tree_phylum_labels <- function(leaf, min_tips = 3, radius = 0.6) {
 sf_short <- function(x) {
   x <- sub("\\s+(\\(|str\\.|subsp\\.|serovar|pv\\.|biovar).*$", "", x)
   sub("^(\\w)\\w+\\s+", "\\1. ", x)
+}
+
+# sf_short() for axis labels that become factor levels: distinct names whose
+# short forms collide (two strains of one species, "Bacillus x" and
+# "Brevibacillus x") keep their full names, so every label stays unique.
+sf_short_unique <- function(x) {
+  u <- unique(as.character(x))
+  s <- sf_short(u)
+  clash <- s %in% s[duplicated(s)]
+  s[clash] <- u[clash]
+  s[match(as.character(x), u)]
 }

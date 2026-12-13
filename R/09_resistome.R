@@ -396,8 +396,7 @@ run_resistome <- function(cleaned, cfg) {
   sid    <- cfg$metadata$sample_id_col
   noncon <- cleaned$noncontaminants
   if (!group %in% colnames(noncon)) {
-    meta <- readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
-                             show_col_types = FALSE)
+    meta <- read_metadata(cfg)
     noncon <- dplyr::inner_join(noncon, meta[, c(sid, group)],
                                  by = c("sample" = sid))
   }
@@ -427,7 +426,7 @@ run_resistome <- function(cleaned, cfg) {
         if (cluster_tests_enabled(cfg)) {
           kw_test(per_sample$count, per_sample[[group]], per_sample$sample, cfg)
         } else {
-          kruskal.test(stats::reformulate(group, "count"), data = per_sample)
+          kruskal.test(group_formula(group, "count"), data = per_sample)
         },
         error = function(e) NULL
       )
@@ -440,7 +439,7 @@ run_resistome <- function(cleaned, cfg) {
                 ggplot2::aes(x = sample, y = .data$count,
                               fill = .data[[group]])) +
       ggplot2::geom_col() +
-      ggplot2::facet_wrap(stats::reformulate(group),
+      ggplot2::facet_wrap(group_formula(group),
                            scales = "free_x", nrow = 1) +
       ggplot2::scale_fill_manual(values = pal_group) +
       ggplot2::labs(

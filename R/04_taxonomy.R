@@ -76,9 +76,7 @@ run_taxonomy <- function(cleaned, cfg) {
 
   group <- cfg$metadata$group_cols[[1]]
   sid   <- cfg$metadata$sample_id_col
-  meta  <- readr::read_csv(
-    file.path(cfg$project_root, cfg$metadata$file), show_col_types = FALSE
-  )
+  meta  <- read_metadata(cfg)
   joined <- dplyr::inner_join(df, meta, by = c("sample" = sid))
   if (!group %in% colnames(joined)) {
     stop(sprintf("Taxonomy: group column '%s' not found in metadata", group))

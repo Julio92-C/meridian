@@ -169,8 +169,7 @@ ge_ensure_group_column <- function(df, cfg, group, log_label) {
 
 .ge_join_group_column <- function(df, cfg, group, log_label) {
   sid  <- cfg$metadata$sample_id_col
-  meta <- readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
-                          show_col_types = FALSE)
+  meta <- read_metadata(cfg)
   if (!group %in% colnames(meta)) {
     stop(sprintf("%s: group column '%s' not found in metadata",
                  log_label, group))
@@ -235,8 +234,7 @@ ge_analysed_samples <- function(cleaned, cfg, group) {
   if (is.null(src) || !"sample" %in% colnames(src)) return(NULL)
   sid <- cfg$metadata$sample_id_col
   out <- tryCatch({
-    meta <- readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
-                            show_col_types = FALSE)
+    meta <- read_metadata(cfg)
     meta[[sid]] <- as.character(meta[[sid]])
     s <- data.frame(sample = unique(as.character(src$sample)),
                     stringsAsFactors = FALSE)
@@ -306,7 +304,7 @@ ge_alpha_kw <- function(alpha, group, metric, cfg, log_label) {
     if (cluster_tests_enabled(cfg)) {
       kw_test(sub[[metric]], sub[[group]], sub$sample, cfg)
     } else {
-      kruskal.test(reformulate(group, metric), data = sub)
+      kruskal.test(group_formula(group, metric), data = sub)
     },
     error = function(e) NULL
   )
@@ -444,7 +442,7 @@ ge_plot_alpha_bar <- function(alpha, group, metric, kw, pal_group, file,
                         linetype = "dashed", colour = "black",
                         linewidth = 0.7) +
     ggplot2::scale_fill_manual(values = pal_group) +
-    ggplot2::facet_wrap(stats::reformulate(group),
+    ggplot2::facet_wrap(group_formula(group),
                         scales = "free_x", nrow = 1) +
     ggplot2::labs(title = title, x = "Sample", y = metric_label) +
     ggplot2::theme_classic() +
@@ -514,7 +512,7 @@ ge_plot_abundance_violin <- function(df, group, pal_group, file,
   use_cl <- cluster_tests_enabled(cfg)
   kw <- tryCatch(
     if (use_cl) kw_test(v$log_val, v[[group]], v$sample, cfg)
-    else kruskal.test(reformulate(group, "log_val"), data = v),
+    else kruskal.test(group_formula(group, "log_val"), data = v),
     error = function(e) NULL
   )
   if (!is.null(kw)) {
@@ -574,7 +572,7 @@ ge_plot_abundance_violin <- function(df, group, pal_group, file,
                              p.adjust.method = pad_method)
       } else {
         ggpubr::compare_means(
-          stats::reformulate(group, "log_val"),
+          group_formula(group, "log_val"),
           data            = v,
           method          = "wilcox.test",
           p.adjust.method = pad_method
@@ -1029,7 +1027,7 @@ ge_plot_category_relative_abundance <- function(df, category_col, group,
                      fill = .data[[category_col]])) +
     ggplot2::geom_bar(stat = "identity") +
     ggplot2::scale_fill_manual(values = palette) +
-    ggplot2::facet_wrap(stats::reformulate(group),
+    ggplot2::facet_wrap(group_formula(group),
                         scales = "free_x", nrow = 1) +
     ggplot2::labs(x = "Sample", y = "Relative abundance (%)",
                   fill = fill_label) +
@@ -1162,7 +1160,7 @@ ge_plot_beta <- function(df, group, pal_group, opts, fig_file,
   } else if (can_contrast) {
     set.seed(cluster_seed(cfg))   # reproducible permutation p-values
     permanova <- vegan::adonis2(
-      stats::reformulate(group, "d"),
+      group_formula(group, "d"),
       data = meta, permutations = perms
     )
     utils::capture.output(permanova, file = ds_perm_file)

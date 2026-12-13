@@ -304,8 +304,7 @@ run_virulome <- function(cleaned, cfg) {
     # analyses is the methodological norm.
     sid_col   <- cfg$metadata$sample_id_col
     meta_full <- tryCatch(
-      readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
-                       show_col_types = FALSE, progress = FALSE),
+      read_metadata(cfg),
       error = function(e) NULL
     )
     controls  <- cfg$metadata$controls %||% character(0)

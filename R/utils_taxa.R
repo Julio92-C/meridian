@@ -87,8 +87,16 @@ clean_taxa_names <- function(df, cfg = NULL) {
   long_idx <- nchar(out$name) > max_name_len
   if (any(long_idx)) {
     trunc_pat <- sprintf("^((?:\\S+\\s+){%d}).*$", truncate_to_words)
-    out$name[long_idx] <- sub(trunc_pat, "\\1", out$name[long_idx])
-    out$name <- trimws(out$name)
+    pre  <- out$name
+    cand <- pre
+    cand[long_idx] <- trimws(sub(trunc_pat, "\\1", pre[long_idx]))
+    # As for abbreviations: a shortened name that two different taxa would
+    # share ("Candidatus Saccharibacteria oral taxon TM7x" / "... TM7y", or a
+    # long name shortening onto an existing one) is not shortened, so the
+    # taxa are not merged downstream.
+    n_src <- vapply(split(pre, cand), function(x) length(unique(x)), integer(1))
+    clash <- names(n_src)[n_src > 1]
+    out$name <- ifelse(long_idx & cand %in% clash, pre, cand)
   }
 
   out
