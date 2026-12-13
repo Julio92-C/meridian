@@ -6,9 +6,9 @@
 # the pipeline consumes their pre-computed CSV/text outputs. See README
 # "Running in a container".
 #
-# Build:  docker build -t meridian:v1.4.0 .
+# Build:  docker build -t meridian:v1.4.1 .
 # Run:    docker run --rm -e MERIDIAN_PROJECT_ROOT=/data \
-#           -v /host/study_dir:/data meridian:v1.4.0 projects/chicken_batch1/config.yaml
+#           -v /host/study_dir:/data meridian:v1.4.1 projects/chicken_batch1/config.yaml
 
 # Base pinned by digest (multi-arch index) so rebuilds are reproducible; the tag
 # is kept for humans. To bump: look up the new RELEASE_3_xx digest and update both.
@@ -67,5 +67,11 @@ COPY . /opt/meridian
 #    package, so we deliberately do not library(quarto).
 RUN quarto --version && \
     Rscript -e "cat('libPaths:', .libPaths(), sep='\n'); stopifnot(nzchar(Sys.which('quarto'))); library(ALDEx2); cat('smoke check OK\n')"
+
+# 5. The image reference, recorded in manifest.json (pipeline.image). Set by CI
+#    (container.yml: ghcr.io/<owner>/meridian:<version>); empty for local builds.
+#    Last, so a change only rebuilds this layer.
+ARG MERIDIAN_IMAGE=""
+ENV MERIDIAN_IMAGE=${MERIDIAN_IMAGE}
 
 ENTRYPOINT ["Rscript", "run_pipeline.R"]

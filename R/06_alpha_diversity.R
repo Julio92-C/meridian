@@ -149,7 +149,7 @@ alpha_stats_and_figures <- function(div, metrics, pretty_labels, cfg, fig_dir, l
   group  <- cfg$metadata$group_cols[[1]]
   dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
   # ---- Kruskal-Wallis + plots per metric ---------------------------------
-  group_levels <- sort(unique(as.character(div[[group]])))
+  group_levels <- setdiff(sort(unique(as.character(div[[group]]))), "")
   pal          <- alpha_palette(group_levels, cfg)
   show_bar     <- ad_cfg$bar_plot %||% TRUE
   stats_lines  <- character()
@@ -167,17 +167,32 @@ alpha_stats_and_figures <- function(div, metrics, pretty_labels, cfg, fig_dir, l
   # p from a cluster-respecting permutation null (R/utils_cluster_perm.R).
   use_cl <- cluster_tests_enabled(cfg)
   kw_tag <- NULL
+  # Rows tested and plotted for one metric: a value and a group level (a sample
+  # without a level, NA or blank, is not a group of its own).
+  alpha_rows <- function(m) {
+    g <- as.character(div[[group]])
+    div[!is.na(div[[m]]) & !is.na(g) & nzchar(trimws(g)), , drop = FALSE]
+  }
+  n_no_level <- sum(is.na(div[[group]]) | !nzchar(trimws(as.character(div[[group]]))))
+  if (n_no_level > 0)
+    pipeline_log(cfg, sprintf("Alpha diversity%s: %d sample(s) without a %s level left out of the tests and plots",
+                              lab_sfx, n_no_level, group))
   for (m in metrics) {
-    sub <- div[!is.na(div[[m]]), , drop = FALSE]
+    sub <- alpha_rows(m)
     if (nrow(sub) < 2 || dplyr::n_distinct(sub[[group]]) < 2) next
+    # No formula: kruskal.test(x, g) works for any group column name.
     kw <- tryCatch(
       if (use_cl) {
         cluster_kw(sub[[m]], sub[[group]], cluster_vector(cfg, sub$sample),
                    nperm = cluster_nperm(cfg), seed = cluster_seed(cfg))
       } else {
-        kruskal.test(reformulate(group, m), data = sub)
+        stats::kruskal.test(x = sub[[m]], g = factor(sub[[group]]))
       },
-      error = function(e) NULL
+      error = function(e) {
+        pipeline_log(cfg, sprintf("Alpha diversity%s: KW for %s failed (p = NA): %s",
+                                  lab_sfx, m, conditionMessage(e)))
+        NULL
+      }
     )
     if (!is.null(kw)) kw_p_raw[[m]] <- kw$p.value
     if (use_cl && !is.null(kw)) kw_tag <- cluster_tag(kw)
@@ -199,7 +214,7 @@ alpha_stats_and_figures <- function(div, metrics, pretty_labels, cfg, fig_dir, l
   for (m in metrics) {
     label <- pretty_labels[[m]] %||% m
     label_disp <- display_label(label)
-    sub   <- div[!is.na(div[[m]]), , drop = FALSE]
+    sub   <- alpha_rows(m)
     if (nrow(sub) < 2 || dplyr::n_distinct(sub[[group]]) < 2) {
       pipeline_log(cfg, sprintf("Alpha diversity: %s — not enough data for KW", label))
       next
@@ -281,7 +296,7 @@ alpha_stats_and_figures <- function(div, metrics, pretty_labels, cfg, fig_dir, l
           axis.text.x     = ggplot2::element_text(angle = 45, hjust = 1),
           text            = ggplot2::element_text(size = 13)
         ) +
-        ggplot2::facet_wrap(stats::as.formula(paste("~", group)),
+        ggplot2::facet_wrap(ggplot2::vars(.data[[group]]),
                             scales = "free_x", nrow = 1)
       bw <- max(8, 0.5 * nrow(sub) + 3)
       save_panel_ggplot(file.path(fig_dir, paste0(m, "_bar.png")),
@@ -470,9 +485,7 @@ run_alpha_diversity <- function(cleaned, cfg) {
   }
 
   # ---- Join metadata -----------------------------------------------------
-  meta <- readr::read_csv(
-    file.path(cfg$project_root, cfg$metadata$file), show_col_types = FALSE
-  )
+  meta <- read_metadata(cfg)
   div_wide$sample <- as.character(div_wide$sample)
   meta[[sid]]     <- as.character(meta[[sid]])
   div <- dplyr::inner_join(div_wide, meta, by = c("sample" = sid))

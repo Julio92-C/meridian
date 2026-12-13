@@ -2,6 +2,7 @@
 # synthetic three-group table with known membership patterns.
 suppressPackageStartupMessages({ library(dplyr); library(tidyr) })
 `%||%` <- function(a, b) if (is.null(a)) b else a
+source(file.path("..", "..", "R", "utils_cluster_perm.R"))   # .cp_with_seed()
 source(file.path("..", "..", "R", "utils_shared_fraction.R"))
 
 # Groups A (10 samples), B (10), C (5). Species:
@@ -75,7 +76,35 @@ test_that("linkage joins nodes in different groups by shared widespread species"
   expect_true(all(substr(e$from, 1, 1) != substr(e$to, 1, 1)))      # between groups only
   expect_equal(e$shared[e$from == "A · w1" & e$to == "B · w1"], 3L) # wide + ab + filler (in every sample)
   lt <- sf_linkage_test(long, ward, ws, grp, lk, n_perm = 49, seed = 1, scope = "between")
-  expect_true(all(lt$edges$p_perm > 0 & lt$edges$p_perm <= 1))
+  expect_true(all(lt$edges$p_adj >= lt$edges$p_perm & lt$edges$p_adj <= 1))
+})
+
+test_that("linkage permutation leaves the caller's RNG alone and is reproducible", {
+  ward <- c(stats::setNames(rep(c("w1", "w2"), each = 5), A), stats::setNames(rep(c("w1", "w2"), each = 5), B))
+  grp <- stats::setNames(substr(names(ward), 1, 1), names(ward))
+  ws <- tab$name[!is.na(tab$tier) & tab$tier == "widespread"]
+  lk <- sf_linkage(long, ward, ws, grp, min_shared = 1, scope = "between")
+  set.seed(99); before <- stats::runif(1)
+  set.seed(99); invisible(sf_linkage_test(long, ward, ws, grp, lk, n_perm = 19, seed = 1, scope = "between"))
+  expect_identical(stats::runif(1), before)
+  a1 <- sf_linkage_test(long, ward, ws, grp, lk, n_perm = 19, seed = 1, scope = "between")
+  a2 <- sf_linkage_test(long, ward, ws, grp, lk, n_perm = 19, seed = 1, scope = "between")
+  expect_identical(a1$edges$p_perm, a2$edges$p_perm)
+})
+
+test_that("samples with an NA level stay out of the linkage shuffle", {
+  # B6-B10 have no level: excluded from the observed linkage, so the null must
+  # never give their species to a labelled node. With A and B fully labelled
+  # except those, "spor" (B1-B8) can only reach B nodes through B1-B5.
+  ward <- c(stats::setNames(rep("w1", 10), A),
+            stats::setNames(c(rep("w1", 5), rep(NA, 5)), B))
+  grp <- stats::setNames(substr(names(ward), 1, 1), names(ward))
+  lk <- sf_linkage(long, ward, c("wide", "spor", "ab"), grp, min_shared = 0, scope = "between")
+  lt <- sf_linkage_test(long, ward, c("wide", "spor", "ab"), grp, lk, n_perm = 49, seed = 1, scope = "between")
+  # one A node and one B node, every labelled sample stays in its node under
+  # any shuffle -> the edge weight never changes -> p = 1 for that edge
+  expect_equal(nrow(lt$edges), 1L)
+  expect_equal(unname(lt$edges$p_perm), 1)
 })
 
 test_that("tree tips need min_samples detections; widespread species always kept", {

@@ -22,6 +22,11 @@ run_taxa_tree <- function(cleaned, cfg) {
   tab <- sf_species_table(inp$long, inp$group_n, st$min_samples, st$min_prev)
   ws <- tab$name[!is.na(tab$tier) & tab$tier == "widespread"]
   sel <- sf_tree_tips(tab, names(inp$group_n), top_n, min_samples, ws)
+  if (length(sel) < 2) {
+    pipeline_log(cfg, sprintf("Taxa tree: %d species eligible as tips (need >= 2; taxa_tree.min_samples = %d) — skipped",
+                              length(sel), min_samples))
+    return(invisible(NULL))
+  }
   n_rare <- sum(rowSums(as.matrix(tab[paste0("n_", names(inp$group_n))])) < min_samples)
   pipeline_log(cfg, sprintf("Taxa tree: %d species in fewer than %d samples not eligible as tips (taxa_tree.min_samples)",
                             n_rare, min_samples))

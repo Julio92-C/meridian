@@ -24,10 +24,14 @@ sf_prepare_inputs <- function(cleaned, cfg, stage = "Shared fraction", key = "sh
   if (nrow(df) == 0) return(NULL)
   group <- cfg$metadata$group_cols[[1]]
   sid   <- cfg$metadata$sample_id_col
-  meta  <- readr::read_csv(file.path(cfg$project_root, cfg$metadata$file), show_col_types = FALSE)
+  meta  <- read_metadata(cfg)
   meta[[sid]] <- as.character(meta[[sid]])
   df$sample <- as.character(df$sample)
-  meta <- meta[meta[[sid]] %in% unique(df$sample) & !is.na(meta[[group]]), , drop = FALSE]
+  g_meta <- as.character(meta[[group]])
+  meta <- meta[meta[[sid]] %in% unique(df$sample) & !is.na(g_meta) & nzchar(trimws(g_meta)), , drop = FALSE]
+  if (nrow(meta) == 0) {
+    pipeline_log(cfg, sprintf("%s: no analysed sample has a %s level", stage, group)); return(NULL)
+  }
   df <- df[df$sample %in% meta[[sid]], , drop = FALSE]
   group_of <- stats::setNames(as.character(meta[[group]]), meta[[sid]])
   lv <- levels(factor(group_of))
@@ -45,6 +49,12 @@ sf_prepare_inputs <- function(cleaned, cfg, stage = "Shared fraction", key = "sh
                               length(unique(long$name[hit])), paste(ex, collapse = ", "),
                               if (is.null(cfg[[key]]$exclude_genera)) "differential_abundance" else key))
     long <- long[!hit, , drop = FALSE]
+  }
+  # Nothing left after the floor / exclude_genera: callers log a skip.
+  if (nrow(long) == 0) {
+    pipeline_log(cfg, sprintf("%s: no species left after the count floor (>= %d reads) and exclude_genera",
+                              stage, min_count))
+    return(NULL)
   }
   long <- long |>
     dplyr::group_by(.data$sample, .data$name) |>
@@ -240,8 +250,9 @@ sf_plot_widespread <- function(wt, groups, pal, el, file, min_reads = 2) {
   d <- tidyr::pivot_longer(wt[c("name", paste0("prev_", groups))], -"name", names_to = "group", values_to = "prev")
   d$group <- factor(sub("^prev_", "", d$group), groups)
   ord <- wt$name[order(wt$min_prev_present)]
-  d$name <- factor(sf_short(d$name), sf_short(ord))
-  lab <- tibble::tibble(name = factor(sf_short(ord), sf_short(ord)), txt = "0/0/0")
+  short <- stats::setNames(sf_short_unique(ord), ord)
+  d$name <- factor(short[d$name], short)
+  lab <- tibble::tibble(name = factor(short, short), txt = "0/0/0")
   if (!is.null(el)) {
     k <- el[!el$low_support, ] |> dplyr::count(.data$name, .data$class)
     lab$txt <- vapply(ord, function(n) paste(vapply(c("ARG", "VF", "MGE"), function(c)
@@ -276,10 +287,11 @@ sf_plot_heatmap <- function(inp, tab, st, file) {
   grid <- expand.grid(sample = smp, name = top$name, stringsAsFactors = FALSE) |>
     dplyr::left_join(pct[c("sample", "name", "pct")], by = c("sample", "name"))
   grid$group <- inp$group_of[grid$sample]; grid$sub <- sub_lv[grid$sample]
-  grid$name <- factor(sf_short(grid$name), rev(sf_short(top$name)))
+  short <- stats::setNames(sf_short_unique(top$name), top$name)
+  grid$name <- factor(short[grid$name], rev(short))
   ord <- smp[order(inp$group_of[smp], sub_lv[smp], smp)]
   grid$sample <- factor(grid$sample, ord)
-  ycol <- ifelse(top$tier[match(levels(grid$name), sf_short(top$name))] == "widespread", "#CB181D", "black")
+  ycol <- ifelse(top$tier[match(levels(grid$name), short)] == "widespread", "#CB181D", "black")
   p <- ggplot2::ggplot(grid, ggplot2::aes(.data$sample, .data$name, fill = log10(.data$pct))) +
     ggplot2::geom_tile() +
     ggplot2::scale_fill_gradientn(colours = c("#FFF5F0", "#FCBBA1", "#FB6A4A", "#CB181D", "#67000D"),

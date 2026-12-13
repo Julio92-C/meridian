@@ -110,9 +110,7 @@ run_beta_diversity <- function(cleaned, cfg) {
   # carry columns that are not samples (e.g. Re-centrifuge EXCLUSIVE/CTRL/SHARED
   # summary columns on chicken_batch2) or samples absent from the metadata;
   # adonis2 fails on their NA group.
-  meta <- readr::read_csv(
-    file.path(cfg$project_root, cfg$metadata$file), show_col_types = FALSE
-  )
+  meta <- read_metadata(cfg)
   meta[[sid]] <- as.character(meta[[sid]])
   if (!group %in% colnames(meta)) {
     stop(sprintf("Beta diversity: group column '%s' not in metadata", group))
@@ -227,7 +225,7 @@ run_beta_diversity <- function(cleaned, cfg) {
     # Seeded (cluster_seed) so re-running a config reproduces p / p_adj; the
     # caller's RNG state is restored by .cp_with_seed.
     permanova <- .cp_with_seed(cluster_seed(cfg), vegan::adonis2(
-      stats::reformulate(group, "d"),
+      group_formula(group, "d"),
       data         = meta_aligned,
       permutations = cfg$stats$permanova_permutations %||% 9999
     ))
@@ -315,7 +313,7 @@ run_beta_diversity <- function(cleaned, cfg) {
                                 group, permdisp_j_p, cluster_tag(bd_j_test)))
     } else if (can_contrast) {
       perm_j <- .cp_with_seed(cluster_seed(cfg), vegan::adonis2(
-        stats::reformulate(group, "d_jac"),
+        group_formula(group, "d_jac"),
         data         = meta_aligned,
         permutations = cfg$stats$permanova_permutations %||% 9999
       ))

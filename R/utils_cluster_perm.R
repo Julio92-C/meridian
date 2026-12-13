@@ -48,8 +48,7 @@ cluster_seed <- function(cfg) cfg$stats$cluster_seed %||% 20261005L
 cluster_vector <- function(cfg, samples) {
   re   <- cfg$metadata$random_effect
   sid  <- cfg$metadata$sample_id_col
-  meta <- readr::read_csv(file.path(cfg$project_root, cfg$metadata$file),
-                          show_col_types = FALSE, progress = FALSE)
+  meta <- read_metadata(cfg)
   if (!re %in% colnames(meta)) {
     stop(sprintf("random_effect column '%s' not in metadata", re))
   }

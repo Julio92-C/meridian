@@ -3,8 +3,6 @@
 # Usage:
 #   Rscript run_pipeline.R projects/chicken_batch1/config.yaml
 
-MERIDIAN_VERSION <- "1.4.0"
-
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
 # Plots that are not saved explicitly must not open R's default pdf device,

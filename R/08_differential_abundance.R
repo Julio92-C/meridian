@@ -345,12 +345,45 @@ da_pair_units <- function(level, mat, meta_use, df, sid, group, cluster_name,
        n_pairs = po$n_pairs)
 }
 
+# Adjusted p per (feature, pair) for the cross-comparison dot plot. Per pair
+# one test: Wilcoxon (<pair>_wi.ep) when present, else Welch (<pair>_we.ep),
+# the same preference as the candidate CSVs. The raw p of every pair are
+# adjusted together, as one family, with cfg$stats$padjust_method (stats
+# p.adjust ignores NA). A pair with no raw p keeps ALDEx2's own per-pair BH
+# (eBH) and the note says so. Returns list(padj = feature x pair matrix, note).
+da_dot_padj <- function(merged, pairs, cfg) {
+  pick <- function(cn, sfx) intersect(paste0(cn, c("_wi", "_we"), sfx), colnames(merged))[1]
+  raw  <- vapply(pairs, pick, character(1), sfx = ".ep")
+  out  <- matrix(NA_real_, nrow(merged), length(pairs), dimnames = list(NULL, pairs))
+  has  <- !is.na(raw)
+  if (any(has)) {
+    p <- as.matrix(merged[, raw[has], drop = FALSE])
+    out[, has] <- matrix(padjust_p(as.vector(p), cfg), nrow = nrow(p))
+  }
+  baked <- character(0)
+  for (cn in pairs[!has]) {
+    b <- pick(cn, ".eBH")
+    if (!is.na(b)) { out[, cn] <- merged[[b]]; baked <- c(baked, cn) }
+  }
+  tests <- ifelse(is.na(raw), "none", ifelse(grepl("_wi\\.ep$", raw), "Wilcoxon", "Welch"))
+  note <- sprintf("%s-adjusted over %d pair(s) x %d feature(s); test per pair: %s%s",
+                  padjust_method(cfg), sum(has), nrow(merged),
+                  paste(sprintf("%s=%s", pairs, tests), collapse = ", "),
+                  if (length(baked)) sprintf("; ALDEx2 per-pair BH for %s", paste(baked, collapse = ", ")) else "")
+  list(padj = out, note = note)
+}
+
 # Per-comparison raw-count stats — mean ± SE per group as both a combined
 # string column and numeric mean_/se_ columns (mirrors GT merged_all2).
+# Over every analysed sample of the group (the rows of `meta`): a sample where
+# the feature is absent counts as 0, as in the count matrix ALDEx2 tests.
 da_raw_count_stats <- function(df, meta, sid, group, feature_col) {
+  samples <- unique(as.character(meta[[sid]]))
   long <- df |>
+    dplyr::filter(sample %in% samples) |>
     dplyr::group_by(sample, name) |>
     dplyr::summarise(count = sum(count, na.rm = TRUE), .groups = "drop") |>
+    tidyr::complete(sample = samples, name, fill = list(count = 0)) |>
     dplyr::inner_join(meta[, c(sid, group)], by = c("sample" = sid))
   names(long)[names(long) == group] <- ".group"
 
@@ -669,19 +702,24 @@ da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
                     abs_effect >= effect_thresh,
                     overlap    <= overlap_thresh) |>
       dplyr::arrange(dplyr::desc(abs_effect))
+    cand$passes_thresholds <- rep(TRUE, nrow(cand))
     if (nrow(cand) == 0) {
+      # Nothing passes: the top features by |effect| are still listed (for the
+      # plots), but flagged, so a reader of the CSV cannot take them for
+      # candidates.
       cand <- res_df |>
         dplyr::filter(!is.na(effect)) |>
         dplyr::arrange(dplyr::desc(abs_effect)) |>
         dplyr::slice_head(n = top_n_plots)
+      cand$passes_thresholds <- rep(FALSE, nrow(cand))
       pipeline_log(cfg, sprintf(
-        "DA[%s] %s: no features pass |effect|>=%.2f & overlap<=%.2f — using top %d by |effect|",
+        "DA[%s] %s: no features pass |effect|>=%.2f & overlap<=%.2f — listing the top %d by |effect| with passes_thresholds = FALSE",
         level, cn, effect_thresh, overlap_thresh, nrow(cand)
       ))
     }
     rab_cols <- grep("^rab\\.win\\.", colnames(cand), value = TRUE)
     pub_cols <- unique(c(feature_col, "effect", "overlap",
-                         pcol, qcol, rab_cols))
+                         pcol, qcol, rab_cols, "passes_thresholds"))
     pub_cols <- intersect(pub_cols, colnames(cand))
     pub <- cand[, pub_cols, drop = FALSE]
     if ("effect"  %in% pub_cols) pub$effect  <- round(pub$effect, 3)
@@ -913,29 +951,16 @@ da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
       alpha_dt  <- cfg$stats$alpha %||% 0.05
       pad_method <- padjust_method(cfg)
 
-      # ALDEx2 bakes BH into we.eBH/wi.eBH. Re-adjust the raw we.ep/wi.ep
-      # columns using the configured family-wide method so the dot plot
-      # honors cfg$stats$padjust_method (BH by default; flip to BY for the
-      # conservative arbitrary-dependence variant). Columns added next to
-      # the originals so downstream CSVs keep both.
-      rawp_cols <- grep("_(we|wi)\\.ep$", colnames(merged), value = TRUE)
-      for (rc in rawp_cols) {
-        adj_col <- sub("\\.ep$", ".eAdj", rc)
-        merged[[adj_col]] <- padjust_p(merged[[rc]], cfg)
-      }
-
-      padj_cols <- grep("_(we|wi)\\.eAdj$", colnames(merged), value = TRUE)
-      if (length(padj_cols) == 0) {
-        # No raw ep columns available — fall back to ALDEx2's baked eBH.
-        padj_cols <- grep("_(we|wi)\\.eBH$", colnames(merged), value = TRUE)
-      }
-      if (length(padj_cols) > 0) {
-        sig_mat <- as.matrix(merged[, padj_cols, drop = FALSE]) < alpha_dt
-        sig_mat[is.na(sig_mat)] <- FALSE
-        feature_sig <- rowSums(sig_mat) > 0
-      } else {
-        feature_sig <- rep(FALSE, nrow(merged))
-      }
+      # One test per pair (Wilcoxon if present, else Welch: the same choice
+      # as the candidate CSVs) and one adjustment over every pair shown
+      # (da_dot_padj), so significance in the plot means the same thing in
+      # every column and is corrected for all the comparisons it displays.
+      dot <- da_dot_padj(merged, sub("_effect$", "", effect_cols), cfg)
+      pipeline_log(cfg, sprintf("DA[%s] dot plot: %s", level, dot$note))
+      padj_mat <- dot$padj
+      sig_mat <- padj_mat < alpha_dt
+      sig_mat[is.na(sig_mat)] <- FALSE
+      feature_sig <- rowSums(sig_mat) > 0
       if (any(feature_sig)) {
         max_abs <- apply(abs(eff_mat), 1, max)
         keep_idx <- which(feature_sig)
@@ -944,17 +969,12 @@ da_run_level <- function(level, picked, cleaned, cfg, meta, sid, group,
         sub_m    <- merged[keep_idx, , drop = FALSE]
 
         long_parts <- lapply(effect_cols, function(ec) {
-          cn       <- sub("_effect$", "", ec)
-          padj_col <- intersect(c(paste0(cn, "_we.eAdj"),
-                                  paste0(cn, "_wi.eAdj"),
-                                  paste0(cn, "_we.eBH"),
-                                  paste0(cn, "_wi.eBH")),
-                                colnames(sub_m))[1]
+          cn <- sub("_effect$", "", ec)
           data.frame(
             feature = sub_m[[feature_col]],
             pair    = cn,
             effect  = sub_m[[ec]],
-            padj    = if (!is.na(padj_col)) sub_m[[padj_col]] else NA_real_,
+            padj    = padj_mat[keep_idx, cn],
             stringsAsFactors = FALSE
           )
         })
@@ -1196,9 +1216,7 @@ run_aldex <- function(cleaned, cfg) {
   }
   set.seed(seed)
 
-  meta <- readr::read_csv(
-    file.path(cfg$project_root, cfg$metadata$file), show_col_types = FALSE
-  )
+  meta <- read_metadata(cfg)
   sid   <- cfg$metadata$sample_id_col
   group <- cfg$metadata$group_cols[[1]]
   if (is.null(group) || !group %in% colnames(meta)) {

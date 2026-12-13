@@ -1,3 +1,67 @@
+# MERIDIAN 1.4.1
+
+Correctness fixes from the v1.3.1 code review (#13) and run provenance (#15).
+**Some reported numbers change:** DA mean ± SE, the shared-fraction linkage
+p-values, the DA dot-plot significance, and any taxa that long-name shortening
+used to merge. The tests themselves (ALDEx2, Kruskal–Wallis, PERMANOVA) are
+unchanged on data without the edge cases below.
+
+## Statistics
+
+- DA: the raw mean ± SE per group (`merged_pairwise_with_overall.tsv`) counts
+  analysed samples where the feature is absent as 0, as in the matrix ALDEx2
+  tests. Before, it averaged over the samples that had the feature.
+- DA dot plot: one test per pair (Wilcoxon, else Welch: the same choice as the
+  candidate CSVs) and one `stats.padjust_method` adjustment over every pair it
+  shows. Before, a feature counted as significant if either test passed, and p
+  was adjusted within each pair only.
+- DA candidate CSVs: when no feature passes the effect and overlap thresholds,
+  the top features by |effect| are still listed, now with
+  `passes_thresholds = FALSE` (new column; `TRUE` for real candidates).
+- Shared-fraction linkage: samples without a level of the linkage variable stay
+  out of the permutation (they are out of the observed linkage), so the null is
+  built on the same samples. Per-edge p is BH-adjusted over the variable's edges
+  (new column `p_adj` in `shared_fraction_linkage_edges.csv`). The seed no
+  longer resets the session's random stream.
+- Alpha diversity and relative abundance: samples whose metadata has no level
+  (NA or blank) for the group column are left out and counted in the log,
+  instead of forming an "NA" group. A Kruskal–Wallis failure is logged.
+- Relative abundance: "shared by all groups" counts every group with analysed
+  samples, also one the count floor emptied (then no species is shared by all).
+
+## Robustness
+
+- Metadata is read in one place (`read_metadata()`): the sample ID, group and
+  random-effect columns are text, never type-guessed (an ID such as `001` stays
+  `001`).
+- Group column names that are not syntactic R names (`Age band`,
+  `Immunodeficiency-diagnosis`) work in every test, PERMANOVA and facet
+  (`group_formula()`).
+- Long taxon names are not shortened when the short form would merge two taxa
+  (as abbreviation already did).
+- Shared-fraction axis labels stay unique when two species shorten alike.
+- Shared fraction and taxa tree skip with a log line, instead of failing, when
+  the count floor or `exclude_genera` leaves no species or too few tree tips.
+- `inputs.recentrifuge_csv` must match exactly one file (a glob matching several
+  is an error listing them); a configured `inputs.bracken_report` that cannot be
+  read is an error (no report configured: skipped, as before).
+- Manifest paths: the project root is matched literally, not as a regex.
+
+## Provenance (#15)
+
+- `manifest.json` (`manifest_version` 1.4): `pipeline.version` is the MERIDIAN
+  release (`MERIDIAN_VERSION`, now set in `R/00_setup.R`), also in the
+  container, which has no `.git`; `pipeline.commit` is the git short SHA of a
+  checkout; `pipeline.image` is the image reference (set by CI through
+  `MERIDIAN_IMAGE`). `name` and `repo` name MERIDIAN and
+  github.com/Julio92-C/meridian.
+- A test keeps `MERIDIAN_VERSION`, NEWS.md and the README badge in step.
+
+Infrastructure items from the review (image provenance and signing, repository
+rules, `meridian.sh` portability, config schema validation) moved to #16
+(v1.5.0).
+
+
 # MERIDIAN 1.4.0
 
 **Results change for existing configs.** The community stages now run at
