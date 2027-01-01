@@ -77,7 +77,7 @@ run_panels <- function(cfg) {
   if (!is.null(pcfg$slot_overrides)) {
     slots <- modifyList(slots, pcfg$slot_overrides)
   }
-  stages_index  <- build_stages_index(cfg, repo_root = .panels_repo_root())
+  stages_index  <- .panels_stages_index(cfg)
   manifest_like <- list(stages = stages_index)
   # Stages that failed in this run may still have older PNG/CSV files on disk
   # from a previous run. Drop their entries so slots/tables treat them as
@@ -140,6 +140,23 @@ run_panels <- function(cfg) {
     supplementary_panels = built_supp,
     supplementary_xlsx   = xlsx_path
   ))
+}
+
+# ---------------------------------------------------------------------------
+# Stages index for the panels stage (#18). Cross-module summaries are
+# finalised first: stats/ge_alpha_kw_padj_summary.csv is otherwise written
+# only by the manifest stage, which runs after panels, so a fresh run's
+# supplementary workbook had no sheet for it. Finalising is idempotent (it
+# rewrites the summary from the run's accumulator), so the manifest stage's
+# own call still gives the same file.
+# ---------------------------------------------------------------------------
+
+.panels_stages_index <- function(cfg) {
+  tryCatch(padj_summary_finalise(cfg, "ge_alpha_kw"), error = function(e) {
+    pipeline_log(cfg, sprintf("Panels: ge_alpha_kw summary not finalised: %s",
+                              conditionMessage(e)))
+  })
+  build_stages_index(cfg, repo_root = .panels_repo_root())
 }
 
 # ---------------------------------------------------------------------------

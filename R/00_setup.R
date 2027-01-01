@@ -158,12 +158,15 @@ padjust_p <- function(p, cfg) {
             sprintf("%s_raw.csv", surface))
 }
 
-#' Clear any prior accumulator for `surface`. Call once at the top of a
-#' run (run_pipeline.R does this) so re-runs don't append to stale rows.
+#' Clear any prior accumulator for `surface`, and the summary a previous
+#' run finalised from it. Call once at the top of a run (run_pipeline.R does
+#' this) so re-runs neither append to stale rows nor report the previous run's
+#' summary when this run does not finalise one (#18).
 padj_summary_reset <- function(cfg, surface) {
   p <- .padj_summary_path(cfg, surface)
   dir.create(dirname(p), recursive = TRUE, showWarnings = FALSE)
-  if (file.exists(p)) file.remove(p)
+  summary <- sub("_raw\\.csv$", "_padj_summary.csv", p)
+  for (f in c(p, summary)) if (file.exists(f)) file.remove(f)
   invisible(p)
 }
 
