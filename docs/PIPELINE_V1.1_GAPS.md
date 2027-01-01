@@ -1,6 +1,6 @@
 # Pipeline v1.1 — manifest gaps to close
 
-Punch-list for [`Metagenomics_pipeline_automation`](https://github.com/Julio92-C/Metagenomics_pipeline_automation) so a future run emits everything `metaomics-scribe` needs to compose the full chicken_batch1 Frontiers manuscript (10 main + 13 supplementary figures) without ad-hoc filename parsing.
+Punch-list for [MERIDIAN](https://github.com/Julio92-C/meridian) so a future run emits everything `metaomics-scribe` needs to compose the full chicken_batch1 Frontiers manuscript (10 main + 13 supplementary figures) without ad-hoc filename parsing.
 
 Each entry below lists:
 

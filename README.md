@@ -109,8 +109,8 @@ design so the manifest catalogues the rendered composites.
 **Clone and restore the pinned R environment with `renv`**
 
 ```bash
-git clone https://github.com/Julio92-C/Metagenomics_pipeline_automation.git
-cd Metagenomics_pipeline_automation
+git clone https://github.com/Julio92-C/meridian.git
+cd meridian
 
 # Launch R in the project and restore the locked package versions.
 # renv::restore() reads renv.lock and installs the exact versions used
