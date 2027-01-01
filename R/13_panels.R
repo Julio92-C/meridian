@@ -77,7 +77,7 @@ run_panels <- function(cfg) {
   if (!is.null(pcfg$slot_overrides)) {
     slots <- modifyList(slots, pcfg$slot_overrides)
   }
-  stages_index  <- build_stages_index(cfg)
+  stages_index  <- build_stages_index(cfg, repo_root = .panels_repo_root())
   manifest_like <- list(stages = stages_index)
   # Stages that failed in this run may still have older PNG/CSV files on disk
   # from a previous run. Drop their entries so slots/tables treat them as

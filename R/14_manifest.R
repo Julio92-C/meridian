@@ -824,7 +824,21 @@ build_stage_network <- function(cfg, stage_times) {
 # so this builder catalogues what was actually rendered, not predictions.
 # ---------------------------------------------------------------------------
 
-build_stage_panels <- function(cfg, stage_times) {
+# Repo root when the caller does not pass one (e.g. R/13_panels.R): the
+# directory holding templates/, next to the entry script or one level up
+# (run_pipeline.R at the root, or a script in R/ or scripts/), else the working
+# directory. Same probe as .panels_repo_root() in R/13_panels.R (#24).
+manifest_repo_root <- function() {
+  file_arg <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+  if (length(file_arg) == 1) {
+    script_dir <- normalizePath(dirname(sub("^--file=", "", file_arg[1])), mustWork = FALSE)
+    if (dir.exists(file.path(script_dir, "templates"))) return(script_dir)
+    return(normalizePath(dirname(script_dir), mustWork = FALSE))
+  }
+  normalizePath(getwd(), mustWork = FALSE)
+}
+
+build_stage_panels <- function(cfg, stage_times, repo_root = NULL) {
   status <- stage_status(cfg, "panels", stage_times)
   if (status == "skipped") return(NULL)
 
@@ -836,16 +850,12 @@ build_stage_panels <- function(cfg, stage_times) {
   # metaomics-scribe/docs/PIPELINE_SUBSECTION_GAP.md. Slots without an
   # explicit `subsection:` simply get NA and the agent surfaces them under
   # an "awaiting subsection assignment" block.
-  .manifest_repo_root <- function() {
-    args <- commandArgs(trailingOnly = FALSE)
-    file_arg <- grep("^--file=", args, value = TRUE)
-    if (length(file_arg) == 1) {
-      return(normalizePath(dirname(dirname(sub("^--file=", "", file_arg[1])))))
-    }
-    normalizePath(getwd())
-  }
+  # The runner passes its own repo root (#24); re-deriving it from the script
+  # path took dirname() twice and landed one level ABOVE the repo whenever the
+  # script was called with a directory in its path.
+  repo_root <- repo_root %||% manifest_repo_root()
   slots_yaml_path <- (cfg$panels %||% list())$slots_yaml %||%
-    file.path(.manifest_repo_root(), "templates", "frontiers_v2_slots.yaml")
+    file.path(repo_root, "templates", "frontiers_v2_slots.yaml")
 
   subsection_lookup <- character(0)
   if (file.exists(slots_yaml_path)) {
@@ -923,7 +933,7 @@ build_stage_panels <- function(cfg, stage_times) {
 # manifest.json — it asks for the same data structure directly).
 # ---------------------------------------------------------------------------
 
-build_stages_index <- function(cfg, stage_times = list()) {
+build_stages_index <- function(cfg, stage_times = list(), repo_root = NULL) {
   Filter(Negate(is.null), list(
     taxonomy               = build_stage_taxonomy(cfg, stage_times),
     shared_fraction        = build_stage_shared_fraction(cfg, stage_times),
@@ -937,7 +947,7 @@ build_stages_index <- function(cfg, stage_times = list()) {
     virulome               = build_stage_ge_domain(cfg, "virulome",  stage_times),
     mobilome               = build_stage_ge_domain(cfg, "mobilome",  stage_times),
     network                = build_stage_network(cfg, stage_times),
-    panels                 = build_stage_panels(cfg, stage_times)
+    panels                 = build_stage_panels(cfg, stage_times, repo_root)
   ))
 }
 
@@ -1026,7 +1036,7 @@ write_manifest <- function(cfg,
       figures_dir  = cfg$outputs$figures_dir,
       log_file     = cfg$outputs$log_file
     ),
-    stages = build_stages_index(cfg, stage_times),
+    stages = build_stages_index(cfg, stage_times, pipeline_repo_root),
     pipeline = manifest_pipeline_info(pipeline_repo_root, pipeline_start, pipeline_end)
   )
 
