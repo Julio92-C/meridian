@@ -33,7 +33,7 @@ final HTML report.
 ## 🗺️ Pipeline roadmap
 
 <p align="center">
-  <img alt="Pipeline roadmap" src="docs/manuscript/figure1_pipeline_schematic.png" width="720">
+  <img alt="Pipeline roadmap" src="docs/images/pipeline_schematic.png" width="720">
 </p>
 
 Upstream inputs (Kraken2 / Bracken taxonomy, ABRicate gene-element hits
