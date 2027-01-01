@@ -995,10 +995,12 @@ write_manifest <- function(cfg,
   }
   pipeline_log(cfg, "Writing manifest.json")
 
-  # Cross-module padj accumulators get finalised once, here, after every
-  # GE-side module has had a chance to append. Currently surfaces the
-  # ge_alpha_kw family — per-metric KW p-values across resistome /
-  # virulome / mobilome adjusted within each metric.
+  # Cross-module padj accumulators are finalised after every GE-side module
+  # has had a chance to append. Currently surfaces the ge_alpha_kw family —
+  # per-metric KW p-values across resistome / virulome / mobilome adjusted
+  # within each metric. The panels stage finalises it first, for the
+  # supplementary workbook (#18); this call is idempotent and covers runs
+  # with panels disabled.
   padj_summary_finalise(cfg, "ge_alpha_kw")
 
   meta_path <- file.path(cfg$project_root, cfg$metadata$file)

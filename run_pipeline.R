@@ -54,9 +54,10 @@ fmt_duration <- function(secs) {
 pipeline_start <- Sys.time()
 pipeline_log(cfg, sprintf("Starting pipeline for study '%s'", cfg$study$id))
 
-# Cross-module stats accumulators: clear at startup so re-runs don't
-# append to stale rows. Each surface is filled by ge_alpha_kw / similar
-# helpers and finalised by R/14 when building the manifest.
+# Cross-module stats accumulators: clear at startup (with the previous run's
+# summary) so re-runs don't append to stale rows. Each surface is filled by
+# ge_alpha_kw / similar helpers and finalised by the panels stage (R/13,
+# for the supplementary workbook) and again by R/14 for the manifest.
 padj_summary_reset(cfg, "ge_alpha_kw")
 
 # Build the ordered list of stages that will actually run, so we can show
